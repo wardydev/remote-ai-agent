@@ -1,0 +1,16 @@
+{
+  "name": "@remote/controller",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "tsx src/index.ts", "start": "node dist/index.js", "build": "tsc", "typecheck": "tsc --noEmit" },
+  "dependencies": {
+    "@remote/protocol": "workspace:*",
+    "dotenv": "^16.6.0",
+    "fastify": "^5.4.0",
+    "grammy": "^1.36.0",
+    "pino": "^9.7.0",
+    "ws": "^8.18.0",
+    "zod": "^3.25.0"
+  }
+}

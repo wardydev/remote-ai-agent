@@ -1,0 +1,27 @@
+{
+  "configRevision": 1,
+  "projects": [
+    {
+      "id": "poc",
+      "name": "Isolated PoC",
+      "path": "C:/remote-ai-agent/fixtures/dummy-worker",
+      "codex": { "enabled": false, "defaultMode": "read-only" },
+      "scripts": [
+        {
+          "id": "dummy-node",
+          "executable": "C:/Program Files/nodejs/node.exe",
+          "args": ["worker.mjs"],
+          "workingDirectory": "C:/remote-ai-agent/fixtures/dummy-worker",
+          "type": "long-running"
+        },
+        {
+          "id": "dummy-php",
+          "executable": "C:/php/php.exe",
+          "args": ["worker.php"],
+          "workingDirectory": "C:/remote-ai-agent/fixtures/dummy-worker",
+          "type": "long-running"
+        }
+      ]
+    }
+  ]
+}

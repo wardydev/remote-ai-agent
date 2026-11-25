@@ -1,0 +1,96 @@
+# Remote AI Agent
+
+Controller lokal dan Agent Windows untuk kendali melalui Telegram. Implementasi awal ini mencakup persiapan Phase 0 dan PoC koneksi read-only; bukan MVP lengkap. Tidak menggunakan Docker.
+
+## Yang sudah diimplementasikan
+
+- Monorepo TypeScript: Controller Fastify, Agent native Node.js, shared protocol Zod.
+- Koneksi outbound Agent lewat `/agent`: token terikat agent ID, validasi schema, pembatasan payload, heartbeat 15 detik, unreachable setelah 45 detik, reconnect dengan backoff dan jitter.
+- Telegram private-chat owner whitelist: `/help`, `/agents`, `/status`; polling opsional dan default nonaktif.
+- Konfigurasi lokal, generator token, import credential opsional, pemeriksaan environment/MySQL tanpa perubahan database.
+- Worker dummy PHP/Node.js tanpa akses produksi serta contoh registry Windows.
+
+Belum diimplementasikan: durable task queue, SQLite/MySQL persistence aplikasi, supervisor worker, approval, voice/DeepInfra inference, dan adapter Codex. Agent belum menerima instruksi eksekusi. Presence sementara disimpan di memori dan dipulihkan saat Agent register kembali.
+
+## Setup lokal
+
+Prasyarat: Node.js 22.17+, pnpm 10, MySQL lokal. Database `remote_ai_agent` sudah dibuat pada MySQL 9.4.0; kompatibilitas migration dengan versi ini masih perlu diuji. Default konfigurasi database: `127.0.0.1:3306`, user `root`, password kosong, charset `utf8mb4`. Tidak ada koneksi MySQL langsung dari RDP.
+
+```sh
+pnpm install
+pnpm setup:local --import-credentials
+pnpm doctor
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+`setup:local` membuat `.env` dengan token Agent acak, permission `0600` pada POSIX, dan menolak overwrite. Opsi `--import-credentials` hanya membaca field `bot telegram`, `telegram id`, dan `API key DeepInfra` dari `credential.md`; nilai RDP tidak diimpor. Tanpa opsi itu, isi credential secara manual. Script tidak mencetak secret. `.env`, `.env.agent`, dan `credential.md` diabaikan Git.
+
+`doctor` bersifat read-only. Exit code 1 menandakan ada pemeriksaan yang perlu dituntaskan; Codex/PHP belum terpasang di Controller tidak menghalangi tes koneksi. Validitas Telegram, DeepInfra, dan autentikasi Codex belum diperiksa oleh doctor.
+
+## Tes koneksi pada satu komputer
+
+Terminal pertama:
+
+```sh
+pnpm dev:controller
+```
+
+Terminal kedua:
+
+```sh
+pnpm dev:agent
+```
+
+Agent menggunakan `.env` yang sama untuk tes loopback. Harus muncul `Agent connected and registered`. Endpoint `http://127.0.0.1:3000/health` hanya menampilkan health Controller, tanpa metrics/secret.
+
+Untuk mengaktifkan Telegram, isi token dan numeric owner ID, set `TELEGRAM_ENABLED=true`, lalu restart Controller. Uji `/agents` dan `/status`. Hanya jalankan satu consumer polling untuk bot yang sama. Mengaktifkan polling akan memproses pesan bot; setup/build/test tidak mengirim pesan Telegram.
+
+## Ngrok dan Windows RDP
+
+1. Konfigurasikan ngrok authtoken pada komputer lokal melalui konfigurasi ngrok; jangan masukkan token ke repository.
+2. Jalankan Controller, lalu jalankan `ngrok http 3000` pada terminal lain.
+3. Gunakan hostname HTTPS endpoint yang diberikan ngrok sebagai `wss://HOST/agent` pada Windows. Ngrok meneruskan WebSocket ke port Controller lokal. Ngrok authtoken berbeda dari token Agent.
+4. Copy repository ke `C:/remote-ai-agent` di RDP **tanpa** `credential.md`, `.env` Controller, dan folder `node_modules`. Install dependency dan build di Windows.
+5. Copy `config/examples/agent.env.example` menjadi `.env.agent`. Isi token yang sama dengan Controller dan alamat WSS. File Windows hanya berisi konfigurasi Agent; jangan salin credential database/provider/Telegram.
+
+PowerShell dari direktori repository Windows:
+
+```powershell
+.\deploy\windows\check-environment.ps1
+pnpm install
+pnpm build
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm doctor --agent
+pnpm --filter @remote/agent start
+```
+
+Jalankan dengan akun Windows yang nantinya memiliki akses workspace dan login Codex. Agent dapat diuji di foreground dahulu; Task Scheduler dan reboot/logoff belum divalidasi. `.env.agent` harus dibatasi ACL ke account operator/Agent. Controller, ngrok, dan komputer lokal harus tetap aktif.
+
+Jika endpoint berubah, perbarui `CONTROLLER_URL` pada Windows dan restart Agent. Token dikirim melalui header autentikasi, bukan URL. TLS WSS berakhir di ngrok untuk HTTP tunnel; jangan menganggapnya sebagai enkripsi langsung hingga proses Controller.
+
+## Worker dummy dan workspace uji
+
+```sh
+pnpm dummy:worker
+```
+
+Gunakan Ctrl+C untuk menghentikan. Untuk pengujian terbatas, POSIX:
+
+```sh
+DUMMY_MAX_TICKS=2 node fixtures/dummy-worker/worker.mjs
+DUMMY_MAX_TICKS=2 php fixtures/dummy-worker/worker.php
+```
+
+Di PowerShell, set `$env:DUMMY_MAX_TICKS = '2'` sebelum menjalankan worker. Worker hanya menulis stdout. Dummy ini belum dijalankan oleh Agent dan belum memiliki supervisor/duplicate protection. Contoh registry `config/examples/projects.windows.json` belum dimuat oleh runtime; sesuaikan path sebelum implementasi executor.
+
+Untuk PoC Codex, buat repository terpisah dengan Git pada folder uji tanpa credential produksi. Login ChatGPT dilakukan langsung di RDP pada account Agent. Sandbox/read-only, resume, worktree, test, dan cancel harus lulus PoC sebelum adapter diaktifkan.
+
+## Validasi dan batas fase
+
+Test meliputi autentikasi owner/Agent, transport aman, batas protocol, stale presence, handshake nyata, reconnect registration replacement, dan identity mismatch. Test tidak memanggil Telegram, DeepInfra, atau OpenAI. Test handshake memerlukan izin membuka port loopback.
+
+Lihat [checklist Phase 0](docs/phase-0.md) untuk status dan gate sebelum melanjutkan. Detail rancangan penuh berada di [PRD](PRD-Remote-AI-Agent.md).
+
+Referensi implementasi: [ws authentication/upgrade](https://github.com/websockets/ws/blob/master/README.md#client-authentication), [grammY long polling](https://grammy.dev/guide/deployment-types), [mysql2 promise connection](https://sidorares.github.io/node-mysql2/docs/examples/connections/create-connection), [ngrok WebSocket](https://ngrok.com/docs/gateway/endpoints/http).
