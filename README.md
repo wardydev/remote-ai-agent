@@ -6,11 +6,12 @@ Controller lokal dan Agent Windows untuk kendali melalui Telegram. Implementasi 
 
 - Monorepo TypeScript: Controller Fastify, Agent native Node.js, shared protocol Zod.
 - Koneksi outbound Agent lewat `/agent`: token terikat agent ID, validasi schema, pembatasan payload, heartbeat 15 detik, unreachable setelah 45 detik, reconnect dengan backoff dan jitter.
-- Telegram private-chat owner whitelist: `/help`, `/agents`, `/status`; polling opsional dan default nonaktif.
+- Telegram private-chat owner whitelist: `/help`, `/agents`, `/status`, `/usage`; polling dikendalikan konfigurasi.
+- Pembacaan limit Codex melalui stdio app-server lokal di Agent, dengan cache, timeout, dan penanda data lama.
 - Konfigurasi lokal, generator token, import credential opsional, pemeriksaan environment/MySQL tanpa perubahan database.
 - Worker dummy PHP/Node.js tanpa akses produksi serta contoh registry Windows.
 
-Belum diimplementasikan: durable task queue, SQLite/MySQL persistence aplikasi, supervisor worker, approval, voice/DeepInfra inference, dan adapter Codex. Agent belum menerima instruksi eksekusi. Presence sementara disimpan di memori dan dipulihkan saat Agent register kembali.
+Belum diimplementasikan: durable task queue, SQLite/MySQL persistence aplikasi, supervisor worker, approval, voice/DeepInfra inference, dan adapter eksekusi coding Codex. Agent hanya menerima request read-only yang terdaftar. Presence sementara disimpan di memori dan dipulihkan saat Agent register kembali.
 
 ## Setup lokal
 
@@ -46,6 +47,8 @@ pnpm dev:agent
 Agent menggunakan `.env` yang sama untuk tes loopback. Harus muncul `Agent connected and registered`. Endpoint `http://127.0.0.1:3000/health` hanya menampilkan health Controller, tanpa metrics/secret.
 
 Untuk mengaktifkan Telegram, isi token dan numeric owner ID, set `TELEGRAM_ENABLED=true`, lalu restart Controller. Uji `/agents` dan `/status`. Hanya jalankan satu consumer polling untuk bot yang sama. Mengaktifkan polling akan memproses pesan bot; setup/build/test tidak mengirim pesan Telegram.
+
+Implementasi Telegram terbaru beserta `/usage`, PoC pembacaan limit Windows, dan langkah pembaruan Agent dijelaskan di [panduan Telegram](docs/telegram-setup.md). `.env` lokal yang sudah ada telah diaktifkan untuk restart berikutnya; `.env.example` tetap memakai polling nonaktif agar instalasi baru tidak memulai bot tanpa konfigurasi.
 
 ## Ngrok dan Windows RDP
 

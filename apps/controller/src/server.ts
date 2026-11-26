@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { ControllerConfig } from './config.js';
 import { AgentRegistry } from './agents.js';
+import { UsageService } from './usage.js';
 
 export function validAgentCredentials(expectedId: string, expectedToken: string, id: string | undefined, authorization: string | undefined): boolean {
   if (id !== expectedId || !authorization?.startsWith('Bearer ')) return false;
@@ -18,6 +19,12 @@ export function createController(config: ControllerConfig) {
   }, disableRequestLogging: true, bodyLimit: MAX_PAYLOAD_BYTES });
   const registry = new AgentRegistry();
   const sockets = new Map<string, WebSocket>();
+  const usage = new UsageService(registry, (id, message) => {
+    const ws = sockets.get(id);
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try { ws.send(JSON.stringify(message)); return true; }
+    catch { return false; }
+  });
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES, perMessageDeflate: false });
 
   // Deliberately contains no registry, credentials, or machine metrics.
@@ -61,6 +68,7 @@ export function createController(config: ControllerConfig) {
           registered = true;
           clearTimeout(registrationTimeout);
           const previous = sockets.get(agentId);
+          if (previous) usage.disconnect(agentId);
           sockets.set(agentId, ws);
           previous?.close(1000, 'Replaced by new connection');
           ws.send(JSON.stringify({
@@ -73,7 +81,12 @@ export function createController(config: ControllerConfig) {
         }
         if (sockets.get(agentId) !== ws) { ws.close(1008, 'Connection superseded'); return; }
         lastSeen = Date.now();
-        registry.observe(agentId, event.payload.metrics, lastSeen);
+        if (event.type === 'codex.usage.result') {
+          usage.accept(agentId, event.payload.requestId, event.payload.result);
+        } else {
+          registry.observe(agentId, event.payload.metrics, lastSeen);
+          if (event.type === 'agent.register') registry.setCapabilities(agentId, event.payload.capabilities);
+        }
       });
       ws.on('close', () => {
         clearTimeout(registrationTimeout);
@@ -81,6 +94,7 @@ export function createController(config: ControllerConfig) {
         if (sockets.get(agentId) === ws) {
           sockets.delete(agentId);
           registry.disconnect(agentId);
+          usage.disconnect(agentId);
           app.log.info({ agentId }, 'Agent disconnected');
         }
       });
@@ -88,8 +102,9 @@ export function createController(config: ControllerConfig) {
   });
 
   app.addHook('onClose', async () => {
+    usage.close();
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
   });
-  return { app, registry };
+  return { app, registry, usage };
 }

@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
-import { controllerEventSchema, HEARTBEAT_MS, MAX_PAYLOAD_BYTES, OFFLINE_MS, type SystemMetrics } from '@remote/protocol';
+import { controllerEventSchema, HEARTBEAT_MS, MAX_PAYLOAD_BYTES, OFFLINE_MS, usageResultSchema, type UsageResult, type SystemMetrics } from '@remote/protocol';
 import pino from 'pino';
 import { WebSocket } from 'ws';
 import type { AgentConfig } from './config.js';
+import { readCodexUsage } from './codex-usage.js';
 
 export function readMetrics(): SystemMetrics {
   return {
@@ -12,7 +13,9 @@ export function readMetrics(): SystemMetrics {
   };
 }
 
-export function startAgent(config: AgentConfig) {
+export function startAgent(config: AgentConfig, options: {
+  readUsage?: (signal: AbortSignal) => Promise<UsageResult>;
+} = {}) {
   const logger = pino({ level: config.LOG_LEVEL });
   let stopped = false;
   let failures = 0;
@@ -29,12 +32,14 @@ export function startAgent(config: AgentConfig) {
     });
     socket = ws;
     let registered = false;
+    let activeUsage: AbortController | undefined;
+    const usageRequests = new Set<string>();
     let lastPong = Date.now();
     const registrationTimer = setTimeout(() => ws.terminate(), 15_000);
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status'] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: config.CODEX_USAGE_ENABLED === 'true' ? ['system.status', 'codex.usage'] : ['system.status'] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));
@@ -45,10 +50,38 @@ export function startAgent(config: AgentConfig) {
       let input: unknown;
       try { input = isBinary ? undefined : JSON.parse(data.toString()); } catch { input = undefined; }
       const parsed = controllerEventSchema.safeParse(input);
-      if (!parsed.success || parsed.data.agentId !== config.AGENT_ID || registered
+      if (!parsed.success || parsed.data.agentId !== config.AGENT_ID
         || Math.abs(Date.now() - Date.parse(parsed.data.timestamp)) > 120_000) {
         ws.close(1008, 'Invalid controller event'); return;
       }
+      const event = parsed.data;
+      if (event.type === 'codex.usage.request') {
+        if (!registered) { ws.close(1008, 'Register first'); return; }
+        const expires = Date.parse(event.expiresAt);
+        if (expires <= Date.now() || expires > Date.now() + 30_000 || usageRequests.has(event.payload.requestId)) return;
+        usageRequests.add(event.payload.requestId);
+        if (usageRequests.size > 128) usageRequests.delete(usageRequests.values().next().value!);
+        const respond = (result: UsageResult) => {
+          if (ws.readyState !== WebSocket.OPEN || stopped || Date.now() >= expires) return;
+          ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
+            timestamp: new Date().toISOString(), type: 'codex.usage.result',
+            payload: { requestId: event.payload.requestId, result } }));
+        };
+        if (config.CODEX_USAGE_ENABLED !== 'true') { respond({ ok: false, code: 'DISABLED' }); return; }
+        if (activeUsage) { respond({ ok: false, code: 'UNAVAILABLE' }); return; }
+        const abort = new AbortController();
+        activeUsage = abort;
+        const read = options.readUsage
+          ? options.readUsage(abort.signal)
+          : readCodexUsage({ executable: config.CODEX_EXECUTABLE, timeoutMs: config.CODEX_USAGE_TIMEOUT_MS, signal: abort.signal });
+        void read.then(value => {
+          const safe = usageResultSchema.safeParse(value);
+          respond(safe.success ? safe.data : { ok: false, code: 'INVALID_RESPONSE' });
+        }).catch(() => respond({ ok: false, code: 'UNAVAILABLE' }))
+          .finally(() => { activeUsage = undefined; });
+        return;
+      }
+      if (registered) { ws.close(1008, 'Already registered'); return; }
       registered = true;
       failures = 0;
       clearTimeout(registrationTimer);
@@ -61,6 +94,7 @@ export function startAgent(config: AgentConfig) {
     });
     ws.on('error', () => logger.warn('Controller connection error; details omitted'));
     ws.on('close', code => {
+      activeUsage?.abort();
       clearTimeout(registrationTimer);
       clearInterval(heartbeatTimer);
       clearInterval(watchdog);

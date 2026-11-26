@@ -9,9 +9,12 @@
     "build": "pnpm --filter @remote/protocol build && pnpm --filter @remote/controller build && pnpm --filter @remote/agent build",
     "typecheck": "pnpm --filter @remote/protocol build && tsc --noEmit && pnpm -r typecheck",
     "test": "pnpm --filter @remote/protocol build && vitest run",
+    "test:unit": "pnpm --filter @remote/protocol build && vitest run --exclude tests/connection.test.ts",
     "dev:controller": "pnpm --filter @remote/protocol build && pnpm --filter @remote/controller dev",
     "dev:agent": "pnpm --filter @remote/protocol build && pnpm --filter @remote/agent dev",
     "doctor": "tsx scripts/doctor.ts",
+    "poc:usage": "pnpm --filter @remote/protocol build && node --import tsx scripts/usage-poc.ts",
+    "telegram:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/telegram-check.ts",
     "setup:local": "node --experimental-strip-types scripts/setup-local.ts",
     "dummy:worker": "node fixtures/dummy-worker/worker.mjs"
   },

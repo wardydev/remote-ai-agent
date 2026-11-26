@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { config as loadEnv } from 'dotenv';
 import { controllerConfigSchema } from './config.js';
 import { createController } from './server.js';
-import { createTelegramBot } from './telegram.js';
+import { createTelegramBot, telegramCommands } from './telegram.js';
 
 loadEnv({ path: process.env.ENV_FILE ?? fileURLToPath(new URL('../../../.env', import.meta.url)) });
 const parsed = controllerConfigSchema.safeParse(process.env);
@@ -11,9 +11,10 @@ if (!parsed.success) {
   process.exit(1);
 }
 const config = parsed.data;
-const { app, registry } = createController(config);
+const { app, registry, usage } = createController(config);
 const bot = config.TELEGRAM_ENABLED === 'true'
-  ? createTelegramBot(config.TELEGRAM_BOT_TOKEN!, Number(config.TELEGRAM_OWNER_ID), registry) : undefined;
+  ? createTelegramBot(config.TELEGRAM_BOT_TOKEN!, Number(config.TELEGRAM_OWNER_ID), registry, usage,
+    { defaultAgentId: config.AGENT_ID, timezone: config.DISPLAY_TIMEZONE }) : undefined;
 let stopping = false;
 async function stop() {
   if (stopping) return;
@@ -26,7 +27,11 @@ process.once('SIGTERM', () => { void stop(); });
 try {
   await app.listen({ host: config.CONTROLLER_HOST, port: config.CONTROLLER_PORT });
   if (bot) {
-    void bot.start({ allowed_updates: ['message'], onStart: () => app.log.info('Telegram polling active') })
+    void bot.start({ allowed_updates: ['message'], onStart: async () => {
+      app.log.info('Telegram polling active');
+      try { await bot.api.setMyCommands(telegramCommands, { scope: { type: 'all_private_chats' } }); }
+      catch { app.log.warn('Telegram command menu could not be updated; commands remain available'); }
+    } })
       .catch(async () => {
         app.log.error('Telegram polling stopped; verify connectivity and credentials');
         process.exitCode = 1;

@@ -24,6 +24,32 @@ export const metricsSchema = z.object({
 }).strict();
 export type SystemMetrics = z.infer<typeof metricsSchema>;
 
+export const usageErrorSchema = z.enum([
+  'OFFLINE', 'UNSUPPORTED', 'TIMEOUT', 'CODEX_NOT_FOUND', 'NOT_AUTHENTICATED',
+  'INVALID_RESPONSE', 'UNAVAILABLE', 'DISABLED',
+]);
+export type UsageError = z.infer<typeof usageErrorSchema>;
+export const usageWindowSchema = z.object({
+  usedPercent: z.number().finite().min(0).max(100),
+  windowDurationMins: z.number().int().positive().max(5_256_000).nullable(),
+  resetsAt: z.number().int().nonnegative().max(253_402_300_799).nullable(),
+}).strict();
+export const codexUsageSchema = z.object({
+  fetchedAt: z.string().datetime(),
+  plan: z.enum(['free', 'plus', 'pro', 'team', 'business', 'enterprise', 'edu', 'unknown']),
+  buckets: z.array(z.object({
+    id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    primary: usageWindowSchema.nullable(),
+    secondary: usageWindowSchema.nullable(),
+  }).strict()).min(1).max(8),
+}).strict();
+export type CodexUsage = z.infer<typeof codexUsageSchema>;
+export const usageResultSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), usage: codexUsageSchema }).strict(),
+  z.object({ ok: z.literal(false), code: usageErrorSchema }).strict(),
+]);
+export type UsageResult = z.infer<typeof usageResultSchema>;
+
 const envelope = {
   version: z.literal(1),
   messageId: z.string().uuid(),
@@ -33,16 +59,22 @@ const envelope = {
 export const agentEventSchema = z.discriminatedUnion('type', [
   z.object({ ...envelope, type: z.literal('agent.register'), payload: z.object({
     agentVersion: z.literal('0.1.0'), metrics: metricsSchema,
-    capabilities: z.tuple([z.literal('system.status')]),
+    capabilities: z.array(z.enum(['system.status', 'codex.usage'])).min(1).max(2),
   }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('agent.heartbeat'), payload: z.object({ metrics: metricsSchema }).strict() }).strict(),
+  z.object({ ...envelope, type: z.literal('codex.usage.result'), payload: z.object({
+    requestId: z.string().uuid(), result: usageResultSchema,
+  }).strict() }).strict(),
 ]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
-export const controllerEventSchema = z.object({
+export const controllerEventSchema = z.discriminatedUnion('type', [z.object({
   ...envelope,
   type: z.literal('agent.registered'),
   payload: z.object({ heartbeatMs: z.literal(15_000) }).strict(),
-}).strict();
+}).strict(), z.object({
+  ...envelope, type: z.literal('codex.usage.request'), expiresAt: z.string().datetime(),
+  payload: z.object({ requestId: z.string().uuid() }).strict(),
+}).strict()]);
 
 export function isOwnerPrivateChat(ownerId: number, userId: number | undefined, chatType: string | undefined): boolean {
   return Number.isSafeInteger(ownerId) && ownerId > 0 && userId === ownerId && chatType === 'private';

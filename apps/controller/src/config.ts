@@ -9,6 +9,10 @@ export const controllerConfigSchema = z.object({
   TELEGRAM_ENABLED: z.enum(['true', 'false']).default('false'),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   TELEGRAM_OWNER_ID: z.string().optional(),
+  DISPLAY_TIMEZONE: z.string().default('Asia/Makassar').refine(value => {
+    try { new Intl.DateTimeFormat('id-ID', { timeZone: value }); return true; }
+    catch { return false; }
+  }, 'Valid IANA timezone required'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 }).superRefine((config, ctx) => {
   if (config.TELEGRAM_ENABLED === 'true') {

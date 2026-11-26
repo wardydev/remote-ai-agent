@@ -5,6 +5,7 @@ export interface AgentSnapshot {
   connected: boolean;
   lastSeenAt: number;
   metrics: SystemMetrics;
+  capabilities?: string[];
 }
 
 // Phase 0 presence only: observed state is refreshed by the next registration.
@@ -13,7 +14,8 @@ export class AgentRegistry {
   private readonly agents = new Map<string, AgentSnapshot>();
 
   observe(id: string, metrics: SystemMetrics, now = Date.now()): void {
-    this.agents.set(id, { id, connected: true, lastSeenAt: now, metrics });
+    this.agents.set(id, { id, connected: true, lastSeenAt: now, metrics,
+      capabilities: this.agents.get(id)?.capabilities ?? [] });
   }
 
   disconnect(id: string): void {
@@ -21,9 +23,14 @@ export class AgentRegistry {
     if (agent) agent.connected = false;
   }
 
+  setCapabilities(id: string, capabilities: string[]): void {
+    const agent = this.agents.get(id);
+    if (agent) agent.capabilities = [...capabilities];
+  }
+
   list(now = Date.now()): Array<AgentSnapshot & { online: boolean }> {
     return [...this.agents.values()].map(agent => ({
-      ...agent, metrics: { ...agent.metrics },
+      ...agent, metrics: { ...agent.metrics }, capabilities: [...(agent.capabilities ?? [])],
       online: agent.connected && now - agent.lastSeenAt < OFFLINE_MS,
     }));
   }

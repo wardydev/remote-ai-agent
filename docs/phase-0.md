@@ -17,14 +17,14 @@
 - [x] Implementasi awal transport read-only dan status Telegram.
 - [ ] Dependency terinstal, build/typecheck/test lengkap lulus pada environment yang memiliki akses npm.
 - [ ] Koneksi MySQL lokal terverifikasi dari runtime aplikasi.
-- [ ] Ngrok authtoken dan endpoint aktif.
-- [ ] Dependency Windows dan akun Agent diperiksa langsung.
-- [ ] Repository Git uji Codex dibuat terpisah dari credential.
+- [x] Ngrok authtoken dan endpoint aktif (berdasarkan hasil operator).
+- [x] Dependency Windows dan akun Agent digunakan dalam PoC oleh operator.
+- [x] Repository Git uji Codex dibuat terpisah dari credential oleh operator.
 
 ## Technical PoC (Phase 1 dalam rencana percakapan)
 
 - [ ] Koneksi loopback Controller–Agent, status online/offline.
-- [ ] Koneksi Windows melalui ngrok, heartbeat, putus dan reconnect.
+- [x] Koneksi Windows melalui ngrok, putus dan auto-reconnect dilaporkan lulus oleh operator.
 - [ ] Telegram owner/private auth dan status saat Agent offline.
 - [ ] Download voice, STT Bahasa Indonesia dan istilah teknis.
 - [ ] Intent benchmark: negasi, ambigu, bahasa campuran, JSON malformed.
@@ -45,3 +45,9 @@ Tidak mengaktifkan mutating task atau bypass sandbox untuk melewati gate yang ga
 - Sebelas assertion protocol (owner private chat, transport, token, dan penolakan execution event) lulus menggunakan Zod dari cache lokal.
 - `.env` lokal telah dibuat; Telegram tetap nonaktif. Tidak ada request inference atau pesan Telegram yang dikirim oleh validasi ini.
 - `pnpm install` gagal dengan `ENOTFOUND registry.npmjs.org` dari lingkungan eksekusi. Build, full typecheck, dan Vitest termasuk handshake loopback belum dijalankan. Lockfile belum tersedia sampai dependency berhasil di-resolve.
+
+## Pembaruan tahap Telegram — 27 November 2026
+
+Dependency dan lockfile sudah tersedia. Typecheck, build, dan 30 test tanpa jaringan lulus. Test handshake tetap memerlukan terminal yang diizinkan membuka port loopback. Operator mengonfirmasi auto-reconnect dan Agent tetap hidup setelah RDP disconnect; PoC login/investigasi/edit Codex juga telah dilaporkan dilakukan.
+
+Implementasi `/usage` ditambahkan sebagai pembacaan limit akun melalui stdio app-server, terpisah dari eksekusi coding. `.env` Controller diaktifkan untuk polling pada restart berikutnya; belum ada polling baru atau pesan Telegram yang dikirim saat implementasi. Validasi live Telegram dan limit Codex Windows tetap perlu dilakukan. Langkahnya terdapat di [panduan Telegram](telegram-setup.md).

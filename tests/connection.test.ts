@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { controllerConfigSchema } from '../apps/controller/src/config.js';
 import { createController } from '../apps/controller/src/server.js';
+import { startAgent } from '../apps/agent/src/client.js';
+import { agentConfigSchema } from '../apps/agent/src/config.js';
 
 const token = 'a'.repeat(64);
 const config = controllerConfigSchema.parse({ AGENT_ID: 'rdp-01', AGENT_TOKEN: token, LOG_LEVEL: 'silent' });
@@ -77,5 +79,21 @@ describe('real Controller WebSocket handshake', () => {
     ack = once(current, 'message'); register(current); await ack;
     await oldClosed;
     expect(controller.registry.list()[0]?.online).toBe(true);
+  });
+  it('reads usage across the actual Controller/Agent protocol and reuses cache', async () => {
+    const controller = await fixture();
+    const readUsage = vi.fn(async () => ({ ok: true as const, usage: {
+      fetchedAt: new Date().toISOString(), plan: 'plus' as const,
+      buckets: [{ id: 'codex', primary: { usedPercent: 8, windowDurationMins: 300, resetsAt: null }, secondary: null }],
+    } }));
+    const agent = startAgent(agentConfigSchema.parse({ AGENT_ID: 'rdp-01', AGENT_TOKEN: token,
+      CONTROLLER_URL: controller.url, LOG_LEVEL: 'silent' }), { readUsage });
+    cleanup.push(() => agent.stop());
+    await vi.waitFor(() => expect(controller.registry.list()[0]?.capabilities).toContain('codex.usage'));
+    const result = await controller.usage.read('rdp-01');
+    expect(result.usage?.buckets[0]?.primary?.usedPercent).toBe(8);
+    expect(result.error).toBeUndefined();
+    expect((await controller.usage.read('rdp-01')).cached).toBe(true);
+    expect(readUsage).toHaveBeenCalledTimes(1);
   });
 });
