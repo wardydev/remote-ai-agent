@@ -122,3 +122,20 @@ Setelah memperbarui source Controller dan Agent, jalankan `pnpm build` pada kedu
 Unit test baru memakai respons DeepInfra dan proses OS tiruan. Tidak menjalankan bot produksi, melakukan pengecekan akun, mengirim WhatsApp, atau memanggil model berbayar. Aktivasi Windows nyata dan migrasi MySQL lokal tetap harus dilakukan pada mesin pemiliknya. Untuk cek parser dan skenario intent live opsional, lihat [diagnostik DeepInfra](deepinfra-check.md).
 
 Referensi: [DeepInfra structured outputs](https://docs.deepinfra.com/chat/structured-outputs), [Codex non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode), [Codex permissions](https://learn.chatgpt.com/docs/permissions.md), [Codex config reference](https://learn.chatgpt.com/docs/config-file/config-reference.md).
+
+## Diagnostik worker/API berstatus unknown
+
+Agent online hanya membuktikan koneksi, bukan bahwa PID worker masih terverifikasi. Task mutasi unknown pada satu project memblokir start/stop/restart baru sampai hasil eksekusi bisa dipastikan; jangan menghapus row, mengadopsi pemilik port manual, atau memperpanjang TTL untuk melewati kondisi ini.
+
+Jalankan dari root repository Windows, memakai konfigurasi/data directory Agent yang sama. Agent boleh tetap hidup, tanpa recovery/reset:
+
+```powershell
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm.cmd worker:inspect bot-check/api
+```
+
+Command membuka SQLite dengan `readOnly: true`, tidak memakai constructor runtime ledger, tidak mengambil lease, dan tidak mengubah task/outbox. Hanya menjalankan inspeksi OS tetap untuk membaca PID dan listener port. Tidak menjalankan bot, memanggil endpoint pengecekan akun, atau menghentikan proses. Output tidak mencetak command line, args, environment, credential, atau raw error OS.
+
+Output memuat root PID yang tercatat dan waktu pembuatannya, kecocokan identitas sekarang, child tercatat yang masih hidup, PID listener port 4567, kecocokan konfigurasi, serta task lokal yang belum selesai. `OS_INSPECTION_FAILED`/`PORT_INSPECTION_FAILED` menunjukkan pemeriksaan tidak berhasil, bukan bahwa proses mati.
+
+Status Telegram terbaru mempertahankan alasan `PID_NOT_RECORDED`, `PID_IDENTITY_CHANGED`, `ROOT_EXITED_CHILDREN_ALIVE`, atau `ROOT_NOT_FOUND_TREE_UNVERIFIED` sesuai bukti yang ditemukan. Status PID tidak ditimpa oleh kegagalan pemeriksaan health/port yang terpisah. Tidak adanya root maupun child tercatat belum membuktikan seluruh tree sudah berhenti. Gunakan bukti ini untuk menentukan langkah pemulihan selanjutnya; `worker:resolve` tetap hanya untuk operator yang sudah memastikan semua proses terkait berhenti.

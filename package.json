@@ -18,6 +18,7 @@
     "setup:worker": "node --experimental-strip-types scripts/setup-worker.ts",
     "setup:project": "node --experimental-strip-types scripts/setup-project.ts",
     "worker:resolve": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-worker.ts",
+    "worker:inspect": "pnpm --filter @remote/protocol build && node --import tsx scripts/inspect-worker.ts",
     "tasks:resolve": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-task.ts",
     "poc:usage": "pnpm --filter @remote/protocol build && node --import tsx scripts/usage-poc.ts",
     "analysis:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/analysis-config-check.ts",

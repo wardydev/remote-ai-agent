@@ -109,6 +109,18 @@ describe('API/PHP dependency and ownership',() => {
     const php = f.task('start','bot-login'); await f.supervisor.execute(php);
     expect(f.ledger.get(php.id)?.result?.code).toBe('DEPENDENCY_NOT_READY'); expect(f.launch).toHaveBeenCalledTimes(1);
   });
+  it('keeps a verified PID status when the separate health/port inspection fails',async () => {
+    const f = fixture(); await f.supervisor.execute(f.task('start'));
+    f.inspector.listeningPids.mockRejectedValue(new Error('OS inspection denied'));
+    const task = f.task('status'); await f.supervisor.execute(task);
+    expect(f.ledger.get(task.id)?.status).toBe('completed'); expect(f.ledger.get(task.id)?.result?.processStatus).toBe('running');
+    expect(f.ledger.get(task.id)?.result?.text).toContain('HEALTH_INSPECTION_FAILED');
+  });
+  it('preserves the missing-root diagnostic when formatting a status result',async () => {
+    const f = fixture(); await f.supervisor.execute(f.task('start')); f.setList([]); f.setPorts([]);
+    const task = f.task('status'); await f.supervisor.execute(task);
+    expect(f.ledger.get(task.id)?.status).toBe('unknown'); expect(f.ledger.get(task.id)?.result?.text).toContain('ROOT_NOT_FOUND_TREE_UNVERIFIED');
+  });
 });
 describe('Codex isolated evidence',() => {
   it('redacts PHP assignment secrets, email and proxy credentials, and rejects source symlinks outside project',() => {

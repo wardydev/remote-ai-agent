@@ -6,6 +6,7 @@ import { ScriptRegistry } from './script-registry.js';
 import { descendants, NativeProcessInspector, sameProcess, type ProcessInspector } from './processes.js';
 import { WorkerLogs } from './logs.js';
 import { probeHealth } from './health.js';
+import { observeManagedProcess } from './process-observation.js';
 
 const safeEnvKeys = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'LANG', 'LC_ALL', 'TZ']);
 export function workerEnvironment(): NodeJS.ProcessEnv { return Object.fromEntries(Object.entries(process.env).filter(([key]) => safeEnvKeys.has(key.toUpperCase()))); }
@@ -49,7 +50,12 @@ export class ScriptSupervisor {
         case 'status': {
           result = await this.status(key);
           const script = this.registry.get(task.payload.projectId,task.payload.scriptId)!;
-          result.text = this.logs.progress(key,script.quietAfterSeconds) + (script.health ? `\nHTTP API: ${await this.ready(task.payload.projectId,task.payload.scriptId) ? 'ready' : 'not ready'} (kesiapan browser/login terpisah).` : '');
+          let health = '';
+          if (script.health) {
+            try { health = `HTTP API: ${await this.ready(task.payload.projectId,task.payload.scriptId) ? 'ready' : 'not ready'} (kesiapan browser/login terpisah).`; }
+            catch { health = 'HTTP API: unknown (HEALTH_INSPECTION_FAILED); status PID dilaporkan terpisah.'; }
+          }
+          result.text = [result.text,this.logs.progress(key,script.quietAfterSeconds),health].filter(Boolean).join('\n');
           break;
         }
         case 'start': result = await this.start(task, key); break;
@@ -67,7 +73,7 @@ export class ScriptSupervisor {
       const failed = ['SCRIPT_FAILED', 'EXECUTION_FAILED', 'POLICY_DENIED', 'EXPIRED', 'CONFIG_CHANGED','PORT_IN_USE','API_NOT_READY','DEPENDENCY_NOT_READY','TAKEOVER_REQUIRED','ANALYSIS_FAILED','ANALYSIS_TIMEOUT','ANALYSIS_INTERRUPTED','BUSY'].includes(result.code);
       this.ledger.emit(task.id, result.code === 'ANALYSIS_CANCELLED' ? 'cancelled' : unknown ? 'unknown' : failed ? 'failed' : 'completed', result);
     } catch {
-      this.ledger.emit(task.id, 'unknown', { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' });
+      this.ledger.emit(task.id, 'unknown', { code: 'PROCESS_UNKNOWN', processStatus: 'unknown',text: 'Diagnostik: EXECUTION_OBSERVATION_FAILED. Operasi/pemeriksaan OS gagal; raw command dan credential tidak dikirim. Gunakan worker:inspect lokal.' });
     } finally { if (task.payload.action !== 'analyze') this.active.delete(key); if (mutating(task.payload.action)) this.mutationProjects.delete(task.payload.projectId); }
   }
   private async stopAll(task: ScriptTask,plan: string[]): Promise<TaskResult> {
@@ -91,17 +97,10 @@ export class ScriptSupervisor {
     return pids.length > 0 && pids.every(id => owned.includes(id)) && await this.healthProbe(script.health.url).catch(() => false);
   }
   private async status(key: string): Promise<TaskResult> {
-    const process = this.ledger.process(key);
-    if (!process || process.status === 'stopped') return { code: 'STATUS', processStatus: 'stopped' };
-    if (!process.identity) return { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' };
-    const list = await this.inspector.list();
-    if (list.some(value => sameProcess(value, process.identity!))) {
-      return { code: 'STATUS', processStatus: 'running', pid: process.identity.pid };
-    }
-    if (process.children.some(child => list.some(value => sameProcess(child, value)))) return { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' };
-    // If the root exited without a verified tree stop, untracked descendants
-    // could remain. Never infer a safe duplicate start from root absence alone.
-    return { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' };
+    const managed = this.ledger.process(key);
+    if (!managed || managed.status === 'stopped' || !managed.identity) return observeManagedProcess(managed,[]);
+    try { return observeManagedProcess(managed,await this.inspector.list()); }
+    catch { return { code: 'PROCESS_UNKNOWN',processStatus: 'unknown',text: 'Diagnostik: OS_INSPECTION_FAILED. Daftar proses Windows/OS tidak dapat dibaca; PID belum bisa diverifikasi.' }; }
   }
   private async start(task: ScriptTask, key: string): Promise<TaskResult> {
     const script = this.registry.get(task.payload.projectId, task.payload.scriptId)!;
@@ -186,7 +185,7 @@ export class ScriptSupervisor {
       else if (['start','restart'].includes(task.task.payload.action) && observed.processStatus === 'running' && (task.task.payload.action === 'start' || managed?.taskId === id)) this.ledger.emit(id, 'completed', { ...observed, code: 'STARTED' });
       else if (needsApproval(task.task.payload.action) && task.task.payload.action === 'stop' && this.ledger.process(key)?.status === 'stopped') this.ledger.emit(id, 'completed', { code: 'STOPPED', processStatus: 'stopped' });
       else if (!managed) this.ledger.emit(id,'failed',{ code: 'EXECUTION_FAILED',processStatus: 'stopped' });
-      else this.ledger.emit(id, 'unknown', { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' });
+      else this.ledger.emit(id, 'unknown', { code: 'PROCESS_UNKNOWN', processStatus: 'unknown',...(observed.text ? { text: observed.text } : {}) });
     }
   }
   rotateLogs(): void { for (const project of this.registry.snapshot.projects) for (const script of project.scripts) this.logs.rotate(`${project.id}/${script.id}`); }
