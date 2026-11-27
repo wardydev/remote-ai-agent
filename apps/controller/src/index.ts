@@ -3,6 +3,9 @@ import { config as loadEnv } from 'dotenv';
 import { controllerConfigSchema } from './config.js';
 import { createController } from './server.js';
 import { createTelegramBot, telegramCommands } from './telegram.js';
+import { createDatabase, verifyDatabase } from './database.js';
+import { MySqlTaskStore } from './task-store.js';
+import { deliverTaskNotifications } from './task-telegram.js';
 
 loadEnv({ path: process.env.ENV_FILE ?? fileURLToPath(new URL('../../../.env', import.meta.url)) });
 const parsed = controllerConfigSchema.safeParse(process.env);
@@ -11,23 +14,37 @@ if (!parsed.success) {
   process.exit(1);
 }
 const config = parsed.data;
-const { app, registry, usage } = createController(config);
+const database = config.TASKS_ENABLED === 'true' ? createDatabase() : undefined;
+const taskStore = database ? new MySqlTaskStore(database) : undefined;
+try { if (database) { await verifyDatabase(database); await taskStore!.recover(config.AGENT_ID,true); } }
+catch { console.error('Task database unavailable. Run db:migrate/db:verify from local terminal. No tasks executed.'); await database?.end(); process.exit(1); }
+const { app, registry, usage, tasks } = createController(config,taskStore);
 const bot = config.TELEGRAM_ENABLED === 'true'
   ? createTelegramBot(config.TELEGRAM_BOT_TOKEN!, Number(config.TELEGRAM_OWNER_ID), registry, usage,
-    { defaultAgentId: config.AGENT_ID, timezone: config.DISPLAY_TIMEZONE }) : undefined;
+    { defaultAgentId: config.AGENT_ID, timezone: config.DISPLAY_TIMEZONE, tasks }) : undefined;
+let notifying = false;
+const notificationTimer = setInterval(() => {
+  if (!bot?.isRunning() || !tasks || notifying) return;
+  notifying = true;
+  void deliverTaskNotifications(bot,tasks,Number(config.TELEGRAM_OWNER_ID)).catch(() => app.log.warn('Task notification polling failed'))
+    .finally(() => { notifying = false; });
+},5000);
+notificationTimer.unref();
 let stopping = false;
 async function stop() {
   if (stopping) return;
   stopping = true;
+  clearInterval(notificationTimer);
   if (bot?.isRunning()) await bot.stop();
   await app.close();
+  await database?.end();
 }
 process.once('SIGINT', () => { void stop(); });
 process.once('SIGTERM', () => { void stop(); });
 try {
   await app.listen({ host: config.CONTROLLER_HOST, port: config.CONTROLLER_PORT });
   if (bot) {
-    void bot.start({ allowed_updates: ['message'], onStart: async () => {
+    void bot.start({ allowed_updates: ['message','callback_query'], onStart: async () => {
       app.log.info('Telegram polling active');
       try { await bot.api.setMyCommands(telegramCommands, { scope: { type: 'all_private_chats' } }); }
       catch { app.log.warn('Telegram command menu could not be updated; commands remain available'); }

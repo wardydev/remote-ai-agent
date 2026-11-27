@@ -51,3 +51,9 @@ Tidak mengaktifkan mutating task atau bypass sandbox untuk melewati gate yang ga
 Dependency dan lockfile sudah tersedia. Typecheck, build, dan 30 test tanpa jaringan lulus. Test handshake tetap memerlukan terminal yang diizinkan membuka port loopback. Operator mengonfirmasi auto-reconnect dan Agent tetap hidup setelah RDP disconnect; PoC login/investigasi/edit Codex juga telah dilaporkan dilakukan.
 
 Implementasi `/usage` ditambahkan sebagai pembacaan limit akun melalui stdio app-server, terpisah dari eksekusi coding. `.env` Controller diaktifkan untuk polling pada restart berikutnya; belum ada polling baru atau pesan Telegram yang dikirim saat implementasi. Validasi live Telegram dan limit Codex Windows tetap perlu dilakukan. Langkahnya terdapat di [panduan Telegram](telegram-setup.md).
+
+## Pembaruan tahap durable task dan worker — 27 November 2026
+
+Operator mengonfirmasi pengujian Telegram termasuk `/usage` berhasil. Tahap berikutnya menambahkan migration MySQL, queue/approval/audit, SQLite ledger/outbox, registry lokal, supervisor dummy, dan command `/tasks`, `/scripts`, `/run`, `/stop`, `/restart`, `/logs`. Aktivasi task/script control tetap default nonaktif sampai persiapan selesai.
+
+Typecheck/build dan 68 test lokal lulus. Enam test handshake tertahan pembatasan port loopback; tiga test MySQL disediakan sebagai opt-in. Percobaan migration ditolak EPERM dari lingkungan implementasi sehingga database belum dimigrasikan. Acceptance worker Windows dan migration nyata tetap harus dilakukan dari terminal operator. Lihat [setup worker dan runbook recovery](worker-tasks.md).

@@ -9,6 +9,7 @@ export const controllerConfigSchema = z.object({
   TELEGRAM_ENABLED: z.enum(['true', 'false']).default('false'),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   TELEGRAM_OWNER_ID: z.string().optional(),
+  TASKS_ENABLED: z.enum(['true','false']).default('false'),
   DISPLAY_TIMEZONE: z.string().default('Asia/Makassar').refine(value => {
     try { new Intl.DateTimeFormat('id-ID', { timeZone: value }); return true; }
     catch { return false; }
@@ -19,6 +20,8 @@ export const controllerConfigSchema = z.object({
     if (!config.TELEGRAM_BOT_TOKEN || !/^\d+:[\w-]+$/.test(config.TELEGRAM_BOT_TOKEN)) {
       ctx.addIssue({ code: 'custom', path: ['TELEGRAM_BOT_TOKEN'], message: 'Valid bot token required' });
     }
+  }
+  if (config.TELEGRAM_ENABLED === 'true' || config.TASKS_ENABLED === 'true') {
     const owner = Number(config.TELEGRAM_OWNER_ID);
     if (!/^[1-9]\d*$/.test(config.TELEGRAM_OWNER_ID ?? '') || !Number.isSafeInteger(owner) || owner <= 0) {
       ctx.addIssue({ code: 'custom', path: ['TELEGRAM_OWNER_ID'], message: 'Numeric owner ID required' });

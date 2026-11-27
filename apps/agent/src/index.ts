@@ -9,6 +9,8 @@ if (!parsed.success) {
   console.error('Invalid configuration fields:', parsed.error.issues.map(issue => issue.path.join('.')).join(', '));
   process.exit(1);
 }
-const agent = startAgent(parsed.data);
+let agent: ReturnType<typeof startAgent>;
+try { agent = startAgent(parsed.data); }
+catch { console.error('Agent startup failed. Check registry, SQLite, and persistent data permissions. Details omitted.'); process.exit(1); }
 process.once('SIGINT', () => agent.stop());
 process.once('SIGTERM', () => agent.stop());

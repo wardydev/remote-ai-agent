@@ -5,6 +5,8 @@ import pino from 'pino';
 import { WebSocket } from 'ws';
 import type { AgentConfig } from './config.js';
 import { readCodexUsage } from './codex-usage.js';
+import { AgentTaskRuntime } from './task-runtime.js';
+import path from 'node:path';
 
 export function readMetrics(): SystemMetrics {
   return {
@@ -17,6 +19,8 @@ export function startAgent(config: AgentConfig, options: {
   readUsage?: (signal: AbortSignal) => Promise<UsageResult>;
 } = {}) {
   const logger = pino({ level: config.LOG_LEVEL });
+  const tasks = config.SCRIPT_CONTROL_ENABLED === 'true'
+    ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN) : undefined;
   let stopped = false;
   let failures = 0;
   let socket: WebSocket | undefined;
@@ -35,11 +39,22 @@ export function startAgent(config: AgentConfig, options: {
     let activeUsage: AbortController | undefined;
     const usageRequests = new Set<string>();
     let lastPong = Date.now();
+    const flushTasks = () => {
+      if (registered && tasks && ws.readyState === WebSocket.OPEN) for (const payload of tasks.events()) {
+        if (ws.bufferedAmount > MAX_PAYLOAD_BYTES*8) break;
+        ws.send(JSON.stringify({ version: 1,messageId: randomUUID(),agentId: config.AGENT_ID,
+          timestamp: new Date().toISOString(),type: 'task.event',payload }));
+      }
+    };
+    const taskTimer = setInterval(() => { try {
+      if (tasks && !tasks.healthy()) throw new Error('Task runtime stopped');
+      flushTasks(); tasks?.maintain();
+    } catch { logger.error('Task ledger or log maintenance failed; stopping Agent'); stopped = true; ws.terminate(); tasks?.stop(); } },5000);
     const registrationTimer = setTimeout(() => ws.terminate(), 15_000);
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: config.CODEX_USAGE_ENABLED === 'true' ? ['system.status', 'codex.usage'] : ['system.status'] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control'] : [])] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));
@@ -55,6 +70,16 @@ export function startAgent(config: AgentConfig, options: {
         ws.close(1008, 'Invalid controller event'); return;
       }
       const event = parsed.data;
+      if (event.type === 'task.execute' || event.type === 'event.ack' || event.type === 'task.reconcile') {
+        if (!registered || !tasks) { ws.close(1008,'Task control not enabled'); return; }
+        try {
+          if (event.type === 'task.execute') tasks.execute(event.payload);
+          else if (event.type === 'event.ack') tasks.ack(event.payload.eventId);
+          else void tasks.reconcile(event.payload.taskIds).catch(() => logger.warn('Reconciliation could not verify process state'));
+        } catch { logger.warn('Task ledger operation failed; no action retried'); }
+        flushTasks();
+        return;
+      }
       if (event.type === 'codex.usage.request') {
         if (!registered) { ws.close(1008, 'Register first'); return; }
         const expires = Date.parse(event.expiresAt);
@@ -86,6 +111,11 @@ export function startAgent(config: AgentConfig, options: {
       failures = 0;
       clearTimeout(registrationTimer);
       logger.info({ agentId: config.AGENT_ID }, 'Agent connected and registered');
+      if (tasks) {
+        ws.send(JSON.stringify({ version: 1,messageId: randomUUID(),agentId: config.AGENT_ID,
+          timestamp: new Date().toISOString(),type: 'script.registry',payload: tasks.registry.snapshot }));
+        flushTasks();
+      }
       heartbeatTimer = setInterval(() => send('agent.heartbeat'), HEARTBEAT_MS);
       watchdog = setInterval(() => {
         if (Date.now() - lastPong >= OFFLINE_MS) { ws.terminate(); return; }
@@ -98,6 +128,7 @@ export function startAgent(config: AgentConfig, options: {
       clearTimeout(registrationTimer);
       clearInterval(heartbeatTimer);
       clearInterval(watchdog);
+      clearInterval(taskTimer);
       if (stopped) return;
       const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(failures++, 5)) + Math.floor(Math.random() * 1_000);
       logger.warn({ code, delayMs }, 'Disconnected; reconnect scheduled');
@@ -112,6 +143,7 @@ export function startAgent(config: AgentConfig, options: {
       clearInterval(heartbeatTimer);
       clearInterval(watchdog);
       socket?.terminate();
+      tasks?.stop();
     },
   };
 }

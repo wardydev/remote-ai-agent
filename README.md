@@ -1,6 +1,6 @@
 # Remote AI Agent
 
-Controller lokal dan Agent Windows untuk kendali melalui Telegram. Implementasi awal ini mencakup persiapan Phase 0 dan PoC koneksi read-only; bukan MVP lengkap. Tidak menggunakan Docker.
+Controller lokal dan Agent Windows untuk kendali melalui Telegram. Implementasi mencakup koneksi, status/usage, dan task worker dummy yang memerlukan aktivasi; belum merupakan MVP lengkap. Tidak menggunakan Docker.
 
 ## Yang sudah diimplementasikan
 
@@ -11,7 +11,7 @@ Controller lokal dan Agent Windows untuk kendali melalui Telegram. Implementasi 
 - Konfigurasi lokal, generator token, import credential opsional, pemeriksaan environment/MySQL tanpa perubahan database.
 - Worker dummy PHP/Node.js tanpa akses produksi serta contoh registry Windows.
 
-Belum diimplementasikan: durable task queue, SQLite/MySQL persistence aplikasi, supervisor worker, approval, voice/DeepInfra inference, dan adapter eksekusi coding Codex. Agent hanya menerima request read-only yang terdaftar. Presence sementara disimpan di memori dan dipulihkan saat Agent register kembali.
+Durable task queue MySQL, ledger SQLite, supervisor script terdaftar, approval stop/restart, dan command worker tersedia di balik konfigurasi aktivasi. Ikuti [setup worker dummy dan recovery](docs/worker-tasks.md) sebelum mengaktifkan. Voice/DeepInfra inference dan adapter eksekusi coding Codex belum diimplementasikan. Presence koneksi tetap dipulihkan saat Agent register kembali.
 
 ## Setup lokal
 
@@ -50,6 +50,8 @@ Untuk mengaktifkan Telegram, isi token dan numeric owner ID, set `TELEGRAM_ENABL
 
 Implementasi Telegram terbaru beserta `/usage`, PoC pembacaan limit Windows, dan langkah pembaruan Agent dijelaskan di [panduan Telegram](docs/telegram-setup.md). `.env` lokal yang sudah ada telah diaktifkan untuk restart berikutnya; `.env.example` tetap memakai polling nonaktif agar instalasi baru tidak memulai bot tanpa konfigurasi.
 
+Command tambahan `/tasks`, `/scripts`, `/run`, `/stop`, `/restart`, `/logs` membutuhkan aktivasi task Controller dan script control Agent. Default keduanya nonaktif; migration dan registry dummy tidak dijalankan diam-diam. Lihat [panduan worker](docs/worker-tasks.md).
+
 ## Ngrok dan Windows RDP
 
 1. Konfigurasikan ngrok authtoken pada komputer lokal melalui konfigurasi ngrok; jangan masukkan token ke repository.
@@ -86,7 +88,7 @@ DUMMY_MAX_TICKS=2 node fixtures/dummy-worker/worker.mjs
 DUMMY_MAX_TICKS=2 php fixtures/dummy-worker/worker.php
 ```
 
-Di PowerShell, set `$env:DUMMY_MAX_TICKS = '2'` sebelum menjalankan worker. Worker hanya menulis stdout. Dummy ini belum dijalankan oleh Agent dan belum memiliki supervisor/duplicate protection. Contoh registry `config/examples/projects.windows.json` belum dimuat oleh runtime; sesuaikan path sebelum implementasi executor.
+Di PowerShell, set `$env:DUMMY_MAX_TICKS = '2'` sebelum menjalankan worker. Worker hanya menulis stdout. Untuk memakai supervisor dan duplicate protection, ikuti [panduan worker](docs/worker-tasks.md), generate registry lokal melalui `pnpm setup:worker`, lalu aktifkan script control. Contoh registry Windows perlu disesuaikan dengan executable/path sebenarnya sebelum dipakai.
 
 Untuk PoC Codex, buat repository terpisah dengan Git pada folder uji tanpa credential produksi. Login ChatGPT dilakukan langsung di RDP pada account Agent. Sandbox/read-only, resume, worktree, test, dan cancel harus lulus PoC sebelum adapter diaktifkan.
 

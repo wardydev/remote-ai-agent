@@ -1,0 +1,50 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import mysql, { type Pool, type RowDataPacket } from 'mysql2/promise';
+import { z } from 'zod';
+
+export const databaseConfigSchema = z.object({
+  MYSQL_HOST: z.string().default('127.0.0.1'), MYSQL_PORT: z.coerce.number().int().min(1).max(65535).default(3306),
+  MYSQL_USER: z.string().default('root'), MYSQL_PASSWORD: z.string().default(''), MYSQL_DATABASE: z.string().default('remote_ai_agent'),
+});
+export function createDatabase(env: NodeJS.ProcessEnv = process.env): Pool {
+  const config = databaseConfigSchema.parse(env);
+  return mysql.createPool({ host: config.MYSQL_HOST, port: config.MYSQL_PORT, user: config.MYSQL_USER,
+    password: config.MYSQL_PASSWORD, database: config.MYSQL_DATABASE, connectionLimit: 4, queueLimit: 64,
+    connectTimeout: 5000, charset: 'utf8mb4', timezone: 'Z', supportBigNumbers: true, bigNumberStrings: true,
+  });
+}
+export async function migrateDatabase(pool: Pool): Promise<void> {
+  const connection = await pool.getConnection();
+  let locked = false;
+  try {
+    const [rows] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK('remote_ai_agent:migrations',10) AS locked");
+    if (Number(rows[0]?.locked) !== 1) throw new Error('Migration lock unavailable');
+    locked = true;
+    await connection.query(`CREATE TABLE IF NOT EXISTS raa_schema_migrations (
+      version INT PRIMARY KEY, checksum CHAR(64) NOT NULL, applied_at BIGINT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+    // The same relative depth works from src/ and compiled dist/.
+    const sql = await readFile(new URL('../../../migrations/0001_tasks.sql', import.meta.url), 'utf8');
+    const checksum = createHash('sha256').update(sql).digest('hex');
+    const [applied] = await connection.execute<RowDataPacket[]>('SELECT checksum FROM raa_schema_migrations WHERE version=1');
+    if (applied.length) {
+      if (applied[0]!.checksum !== checksum) throw new Error('Migration checksum mismatch');
+      return;
+    }
+    // MySQL DDL commits implicitly. Individual CREATEs are re-runnable; record
+    // the migration only when every statement has succeeded. Never drop data.
+    for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) await connection.query(statement);
+    await connection.execute('INSERT INTO raa_schema_migrations VALUES(1,?,?)', [checksum, Date.now()]);
+  } finally {
+    if (locked) await connection.query("SELECT RELEASE_LOCK('remote_ai_agent:migrations')").catch(() => {});
+    connection.release();
+  }
+}
+export async function verifyDatabase(pool: Pool): Promise<void> {
+  const [rows] = await pool.query<RowDataPacket[]>('SELECT MAX(version) AS version FROM raa_schema_migrations');
+  if (Number(rows[0]?.version) !== 1) throw new Error('Migration version mismatch');
+  for (const table of ['raa_agents','raa_projects','raa_scripts','raa_tasks','raa_task_events','raa_approvals','raa_audit_logs']) {
+    await pool.query(`SELECT 1 FROM ${table} LIMIT 0`);
+  }
+}

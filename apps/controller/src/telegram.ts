@@ -3,17 +3,25 @@ import { Bot } from 'grammy';
 import type { AgentRegistry } from './agents.js';
 import type { UsageService } from './usage.js';
 import { formatTime, formatUsage } from './usage-format.js';
+import { installTaskCommands } from './task-telegram.js';
+import type { TaskService } from './tasks.js';
 
 export const telegramCommands = [
   { command: 'help', description: 'Panduan command' },
   { command: 'agents', description: 'Koneksi Agent Windows' },
   { command: 'status', description: 'Status Windows dan heartbeat terakhir' },
   { command: 'usage', description: 'Sisa limit akun Codex dari Agent' },
+  { command: 'tasks', description: 'Histori dan status task' },
+  { command: 'scripts', description: 'Registry dan status worker' },
+  { command: 'run', description: 'Start script terdaftar' },
+  { command: 'stop', description: 'Stop script dengan approval' },
+  { command: 'restart', description: 'Restart script dengan approval' },
+  { command: 'logs', description: 'Log script yang disanitasi' },
 ];
 
 export function createTelegramBot(token: string, ownerId: number, registry: AgentRegistry,
   usage: Pick<UsageService, 'read'>,
-  options: { defaultAgentId: string; timezone?: string },
+  options: { defaultAgentId: string; timezone?: string; tasks?: TaskService },
 ) {
   const bot = new Bot(token);
   const recentUpdates = new Set<number>();
@@ -24,12 +32,14 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
     recentUpdates.add(ctx.update.update_id);
     if (recentUpdates.size > 2_000) recentUpdates.delete(recentUpdates.values().next().value!);
     // Bounded in-memory throttling for Phase 0 read-only commands.
-    if (Date.now() < nextAllowedAt) return;
-    nextAllowedAt = Date.now() + 1_000;
+    if (!ctx.callbackQuery) {
+      if (Date.now() < nextAllowedAt) return;
+      nextAllowedAt = Date.now() + 1_000;
+    }
     await next();
   });
   bot.command(['start', 'help'], ctx => ctx.reply(
-    'Remote AI Agent\n/agents — koneksi Agent\n/status — status Windows terakhir\n/usage [agent-id] — sisa limit akun Codex\nCommand ini read-only. Kontrol worker, voice, dan coding belum diaktifkan.',
+    'Remote AI Agent\n/agents — koneksi Agent\n/status — status Windows terakhir\n/usage [agent-id] — sisa limit akun Codex\n/tasks [task-id] — histori\n/scripts [project/script] — registry/status\n/run project/script\n/stop project/script — approval\n/restart project/script — approval\n/logs project/script [1-100]\nScript control memerlukan persistence dan registry Agent aktif. Voice dan coding belum diaktifkan.',
   ));
   bot.command('agents', ctx => {
     const agents = registry.list();
@@ -58,7 +68,8 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
     void usage.read(id).then(view => ctx.api.editMessageText(ctx.chat.id, message.message_id, formatUsage(view, options.timezone)))
       .catch(() => console.error('Usage notification failed; raw error omitted.'));
   });
-  bot.on('message', ctx => ctx.reply('Gunakan /help, /agents, /status, atau /usage. Instruksi eksekusi belum diaktifkan.'));
+  installTaskCommands(bot,options.tasks);
+  bot.on('message', ctx => ctx.reply('Gunakan /help untuk melihat command yang tersedia.'));
   // Never log the raw Telegram error: it may contain a token-bearing URL.
   bot.catch(() => console.error('Telegram request failed; credential and raw payload omitted.'));
   return bot;

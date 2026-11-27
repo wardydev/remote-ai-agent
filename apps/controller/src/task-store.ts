@@ -1,0 +1,189 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
+import { approvalSignature, canTransition, needsApproval, payloadHash, terminalStatuses,
+  type RegistrySnapshot, type ScriptTask, type TaskEventPayload, type TaskPayload, type TaskResult, type TaskStatus } from '@remote/protocol';
+
+export interface TaskRecord {
+  id: string; actorId: string; agentId: string; payload: TaskPayload; status: TaskStatus; expiresAt: number; version: number;
+  sequence: number; result?: TaskResult; approvalId?: string; notifyChatId?: string; notifyMessageId?: number;
+}
+function decode<T>(value: unknown): T { return typeof value === 'string' ? JSON.parse(value) : value as T; }
+function record(row: RowDataPacket): TaskRecord {
+  return { id: row.id, actorId: row.actor_id, agentId: row.agent_id, payload: decode(row.payload_json), status: row.status,
+    expiresAt: Number(row.expires_at), sequence: Number(row.sequence), result: row.result_json ? decode(row.result_json) : undefined,
+    version: Number(row.notification_version), approvalId: row.approval_id ?? undefined, notifyChatId: row.notify_chat_id ?? undefined,
+    notifyMessageId: row.notify_message_id ? Number(row.notify_message_id) : undefined };
+}
+export interface TaskStore {
+  heartbeat(agentId: string): Promise<void>;
+  registry(agentId: string, value: RegistrySnapshot): Promise<void>;
+  scripts(agentId: string): Promise<RegistrySnapshot | undefined>;
+  create(actorId: string, agentId: string, payload: TaskPayload, idempotencyKey: string): Promise<TaskRecord>;
+  approve(approvalId: string, actorId: string, accept: boolean): Promise<TaskRecord | undefined>;
+  get(id: string, actorId: string): Promise<TaskRecord | undefined>;
+  list(actorId: string): Promise<TaskRecord[]>;
+  claim(agentId: string, secret: string, actorId?: string): Promise<ScriptTask | undefined>;
+  event(agentId: string, value: TaskEventPayload): Promise<boolean>;
+  uncertain(agentId: string): Promise<string[]>;
+  recover(agentId: string, disconnected?: boolean): Promise<void>;
+  notifyTarget(id: string, actorId: string, chatId: string, messageId: number): Promise<void>;
+  notifications(): Promise<TaskRecord[]>;
+  notified(id: string, sequence: number): Promise<void>;
+}
+export class MySqlTaskStore implements TaskStore {
+  constructor(readonly pool: Pool) {}
+  private async transaction<T>(fn: (connection: PoolConnection) => Promise<T>): Promise<T> {
+    const connection = await this.pool.getConnection();
+    try { await connection.beginTransaction(); const result = await fn(connection); await connection.commit(); return result; }
+    catch (error) { await connection.rollback(); throw error; }
+    finally { connection.release(); }
+  }
+  private async audit(c: PoolConnection, actor: string | null, id: string | null, action: string, outcome: string) {
+    await c.execute('INSERT INTO raa_audit_logs(actor_id,task_id,action,outcome,created_at) VALUES(?,?,?,?,?)', [actor,id,action,outcome,Date.now()]);
+  }
+  async heartbeat(agentId: string): Promise<void> {
+    await this.pool.execute('UPDATE raa_agents SET last_seen_at=? WHERE id=?',[Date.now(),agentId]);
+  }
+  async registry(agentId: string, value: RegistrySnapshot): Promise<void> {
+    await this.transaction(async c => {
+      await c.execute('INSERT INTO raa_agents(id,config_revision,registry_json,last_seen_at,created_at) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE config_revision=VALUES(config_revision),registry_json=VALUES(registry_json),last_seen_at=VALUES(last_seen_at)',
+        [agentId,value.configRevision,JSON.stringify(value),Date.now(),Date.now()]);
+      await c.execute('UPDATE raa_scripts SET active=FALSE WHERE agent_id=?', [agentId]);
+      for (const project of value.projects) {
+        await c.execute('INSERT INTO raa_projects(agent_id,id,name,config_revision) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE name=VALUES(name),config_revision=VALUES(config_revision)', [agentId,project.id,project.name,value.configRevision]);
+        for (const script of project.scripts) await c.execute('INSERT INTO raa_scripts(agent_id,project_id,id,config_revision,active) VALUES(?,?,?,?,TRUE) ON DUPLICATE KEY UPDATE config_revision=VALUES(config_revision),active=TRUE', [agentId,project.id,script.id,value.configRevision]);
+      }
+      await this.audit(c,null,null,'registry','updated');
+    });
+  }
+  async scripts(agentId: string): Promise<RegistrySnapshot | undefined> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT registry_json FROM raa_agents WHERE id=?', [agentId]);
+    return rows[0]?.registry_json ? decode(rows[0].registry_json) : undefined;
+  }
+  async create(actorId: string, agentId: string, payload: TaskPayload, key: string): Promise<TaskRecord> {
+    return this.transaction(async c => {
+      // Serialize submissions/claims on the Agent row; duplicate Telegram
+      // updates across Controller restarts return the existing durable task.
+      await c.execute('SELECT id FROM raa_agents WHERE id=? FOR UPDATE', [agentId]);
+      const [existing] = await c.execute<RowDataPacket[]>('SELECT t.*,a.id AS approval_id FROM raa_tasks t LEFT JOIN raa_approvals a ON a.task_id=t.id WHERE t.idempotency_key=?', [key]);
+      if (existing[0]) return record(existing[0]);
+      const [target] = await c.execute<RowDataPacket[]>('SELECT config_revision FROM raa_scripts WHERE agent_id=? AND project_id=? AND id=? AND active=TRUE', [agentId,payload.projectId,payload.scriptId]);
+      if (target[0]?.config_revision !== payload.configRevision) throw new Error('REGISTRY_CHANGED');
+      const id = randomUUID(); const now = Date.now(); const expires = now + 120_000;
+      const status = needsApproval(payload.action) ? 'awaiting_approval' : 'queued';
+      await c.execute('INSERT INTO raa_tasks(id,actor_id,agent_id,project_id,script_id,action,payload_json,status,idempotency_key,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+        [id,actorId,agentId,payload.projectId,payload.scriptId,payload.action,JSON.stringify(payload),status,key,expires,now,now]);
+      let approvalId: string | undefined;
+      if (needsApproval(payload.action)) {
+        approvalId = randomUUID();
+        await c.execute('INSERT INTO raa_approvals(id,task_id,actor_id,payload_hash,status,expires_at) VALUES(?,?,?,?,?,?)', [approvalId,id,actorId,payloadHash(payload),'pending',expires]);
+      }
+      await this.audit(c,actorId,id,'task.create',status);
+      return { id,actorId,agentId,payload,status,expiresAt: expires,sequence: 0,version: 1,approvalId };
+    });
+  }
+  async approve(id: string, actorId: string, accept: boolean): Promise<TaskRecord | undefined> {
+    return this.transaction(async c => {
+      const [approvals] = await c.execute<RowDataPacket[]>('SELECT * FROM raa_approvals WHERE id=? FOR UPDATE', [id]);
+      const approval = approvals[0];
+      if (!approval || approval.actor_id !== actorId || approval.status !== 'pending') return;
+      const [tasks] = await c.execute<RowDataPacket[]>('SELECT * FROM raa_tasks WHERE id=? FOR UPDATE', [approval.task_id]);
+      const task = tasks[0] ? record(tasks[0]) : undefined;
+      if (!task || task.status !== 'awaiting_approval') return;
+      const expired = Number(approval.expires_at) <= Date.now() || task.expiresAt <= Date.now();
+      const [targets] = await c.execute<RowDataPacket[]>('SELECT config_revision FROM raa_scripts WHERE agent_id=? AND project_id=? AND id=? AND active=TRUE', [task.agentId,task.payload.projectId,task.payload.scriptId]);
+      const valid = payloadHash(task.payload) === approval.payload_hash && targets[0]?.config_revision === task.payload.configRevision;
+      const status: TaskStatus = expired ? 'expired' : accept && valid ? 'queued' : 'cancelled';
+      await c.execute('UPDATE raa_approvals SET status=?,consumed_at=? WHERE id=?', [status === 'queued' ? 'consumed' : status,Date.now(),id]);
+      await c.execute('UPDATE raa_tasks SET status=?,updated_at=?,notification_version=notification_version+1 WHERE id=?', [status,Date.now(),task.id]);
+      await this.audit(c,actorId,task.id,'approval',status);
+      return { ...task,status,version: task.version + 1,approvalId: id };
+    });
+  }
+  async get(id: string, actorId: string): Promise<TaskRecord | undefined> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT t.*,a.id AS approval_id FROM raa_tasks t LEFT JOIN raa_approvals a ON a.task_id=t.id WHERE t.id=? AND t.actor_id=?', [id,actorId]);
+    return rows[0] ? record(rows[0]) : undefined;
+  }
+  async list(actorId: string): Promise<TaskRecord[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_tasks WHERE actor_id=? ORDER BY created_at DESC LIMIT 10', [actorId]);
+    return rows.map(record);
+  }
+  async claim(agentId: string, secret: string, actorId?: string): Promise<ScriptTask | undefined> {
+    return this.transaction(async c => {
+      await c.execute('SELECT id FROM raa_agents WHERE id=? FOR UPDATE', [agentId]);
+      const [rows] = await c.execute<RowDataPacket[]>(`SELECT t.* FROM raa_tasks t WHERE t.agent_id=? AND t.status='queued' AND t.expires_at>? AND (? IS NULL OR t.actor_id=?)
+        AND (t.action IN ('logs','status') OR NOT EXISTS (SELECT 1 FROM raa_tasks b WHERE b.agent_id=t.agent_id AND b.project_id=t.project_id AND b.script_id=t.script_id AND b.action IN ('start','stop','restart') AND b.status IN ('dispatched','accepted','running','unknown')))
+        ORDER BY t.created_at,t.id LIMIT 1 FOR UPDATE SKIP LOCKED`, [agentId,Date.now(),actorId ?? null,actorId ?? null]);
+      if (!rows[0]) return;
+      const row = record(rows[0]);
+      const task: ScriptTask = { id: row.id,actorId: row.actorId,expiresAt: new Date(row.expiresAt).toISOString(),payload: row.payload };
+      if (needsApproval(row.payload.action)) {
+        const [approvals] = await c.execute<RowDataPacket[]>('SELECT * FROM raa_approvals WHERE task_id=?', [row.id]);
+        const approval = approvals[0];
+        if (!approval || approval.status !== 'consumed' || Number(approval.expires_at) <= Date.now() || approval.payload_hash !== payloadHash(row.payload)) {
+          await c.execute("UPDATE raa_tasks SET status='expired',updated_at=?,notification_version=notification_version+1 WHERE id=?", [Date.now(),row.id]); return;
+        }
+        task.approval = { id: approval.id,expiresAt: new Date(Number(approval.expires_at)).toISOString(),signature: '0'.repeat(64) };
+        task.approval.signature = approvalSignature(task, secret);
+      }
+      await c.execute("UPDATE raa_tasks SET status='dispatched',lease_until=?,updated_at=? WHERE id=?", [Date.now()+20_000,Date.now(),row.id]);
+      await this.audit(c,row.actorId,row.id,'task.dispatch','dispatched');
+      return task;
+    });
+  }
+  async event(agentId: string, value: TaskEventPayload): Promise<boolean> {
+    return this.transaction(async c => {
+      const [rows] = await c.execute<RowDataPacket[]>('SELECT * FROM raa_tasks WHERE id=? AND agent_id=? FOR UPDATE', [value.taskId,agentId]);
+      if (!rows[0]) return false;
+      const task = record(rows[0]);
+      const [duplicates] = await c.execute<RowDataPacket[]>('SELECT event_id FROM raa_task_events WHERE event_id=? OR (task_id=? AND sequence=?)', [value.eventId,value.taskId,value.sequence]);
+      if (duplicates.length) return true;
+      await c.execute('INSERT INTO raa_task_events VALUES(?,?,?,?,?,?)', [value.eventId,value.taskId,value.sequence,value.status,JSON.stringify(value),Date.now()]);
+      if (value.sequence > task.sequence && canTransition(task.status,value.status)) {
+        const changed = value.status !== task.status || JSON.stringify(value.result) !== JSON.stringify(task.result);
+        await c.execute('UPDATE raa_tasks SET status=?,sequence=?,result_json=?,updated_at=?,notification_version=notification_version+? WHERE id=?', [value.status,value.sequence,value.result ? JSON.stringify(value.result) : null,Date.now(),changed ? 1 : 0,task.id]);
+        await this.audit(c,task.actorId,task.id,'task.event',value.status);
+      }
+      return true;
+    });
+  }
+  async recover(agentId: string, disconnected = false): Promise<void> {
+    await this.transaction(async c => {
+      const now = Date.now();
+      const [rows] = await c.execute<RowDataPacket[]>(`SELECT id,actor_id,status FROM raa_tasks WHERE agent_id=? AND
+        ((status IN ('queued','awaiting_approval') AND expires_at<=?) OR
+         (status IN ('dispatched','accepted','running') AND (? OR (status='dispatched' AND lease_until<=?) OR updated_at<=?))) FOR UPDATE`,
+        [agentId,now,disconnected,now,now-180_000]);
+      for (const row of rows) {
+        const status = ['queued','awaiting_approval'].includes(row.status) ? 'expired' : 'unknown';
+        await c.execute('UPDATE raa_tasks SET status=?,updated_at=?,notification_version=notification_version+1 WHERE id=?',[status,now,row.id]);
+        await this.audit(c,row.actor_id,row.id,'task.recover',status);
+      }
+      await c.execute("UPDATE raa_approvals SET status='expired' WHERE status='pending' AND expires_at<=?", [now]);
+    });
+  }
+  async uncertain(agentId: string): Promise<string[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>("SELECT id FROM raa_tasks WHERE agent_id=? AND status='unknown' ORDER BY created_at LIMIT 50", [agentId]);
+    return rows.map(row => row.id);
+  }
+  async notifyTarget(id: string, actor: string, chatId: string, messageId: number): Promise<void> {
+    await this.pool.execute('UPDATE raa_tasks SET notify_chat_id=?,notify_message_id=? WHERE id=? AND actor_id=?', [chatId,messageId,id,actor]);
+  }
+  async notifications(): Promise<TaskRecord[]> {
+    const [rows] = await this.pool.query<RowDataPacket[]>("SELECT * FROM raa_tasks WHERE notify_chat_id IS NOT NULL AND notify_message_id IS NOT NULL AND notification_version>notified_version AND status<>'awaiting_approval' ORDER BY updated_at LIMIT 10");
+    return rows.map(record);
+  }
+  async notified(id: string, version: number): Promise<void> {
+    await this.pool.execute('UPDATE raa_tasks SET notified_version=GREATEST(notified_version,?) WHERE id=?', [version,id]);
+  }
+  // Explicit local operator correction, never callable over Telegram/WSS.
+  async resolveUnknown(id: string): Promise<void> {
+    await this.transaction(async c => {
+      const [rows] = await c.execute<RowDataPacket[]>('SELECT * FROM raa_tasks WHERE id=? FOR UPDATE',[id]);
+      if (!rows[0] || rows[0].status !== 'unknown') throw new Error('Task is not unknown');
+      const result: TaskResult = { code: 'EXECUTION_FAILED',processStatus: 'stopped',text: 'Resolved by local operator after confirming the entire worker tree was stopped.' };
+      await c.execute("UPDATE raa_tasks SET status='failed',result_json=?,updated_at=?,notification_version=notification_version+1 WHERE id=?",[JSON.stringify(result),Date.now(),id]);
+      await this.audit(c,'local-operator',id,'task.resolve','failed');
+    });
+  }
+}

@@ -1,11 +1,11 @@
 {
   "configRevision": 1,
+  "allowedExecutables": ["C:/Program Files/nodejs/node.exe", "C:/php/php.exe"],
   "projects": [
     {
       "id": "poc",
       "name": "Isolated PoC",
       "path": "C:/remote-ai-agent/fixtures/dummy-worker",
-      "codex": { "enabled": false, "defaultMode": "read-only" },
       "scripts": [
         {
           "id": "dummy-node",

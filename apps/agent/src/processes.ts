@@ -1,0 +1,64 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import path from 'node:path';
+import type { ProcessIdentity } from './ledger.js';
+
+const execute = promisify(execFile);
+export interface ProcessInspector {
+  list(): Promise<ProcessIdentity[]>;
+  stopTree(root: ProcessIdentity, children: ProcessIdentity[]): Promise<void>;
+}
+export function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
+  const filename = (value: string) => process.platform === 'win32' ? path.normalize(value).toLowerCase() : value;
+  return a.pid === b.pid && a.createdAt === b.createdAt && filename(a.executable) === filename(b.executable);
+}
+export function descendants(root: ProcessIdentity, list: ProcessIdentity[]): ProcessIdentity[] {
+  const found = new Set([root.pid]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const value of list) if (!found.has(value.pid) && found.has(value.parentPid)) { found.add(value.pid); changed = true; }
+  }
+  return list.filter(value => value.pid !== root.pid && found.has(value.pid));
+}
+// Fixed local diagnostics only. No Telegram text, paths, prompts, or args are
+// interpolated into PowerShell. Process names/command lines are never logged.
+const windowsSnapshot = "$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -gt 0 -and $_.CreationDate -and $_.ExecutablePath } | ForEach-Object { [PSCustomObject]@{pid=[int]$_.ProcessId; parentPid=[int]$_.ParentProcessId; createdAt=$_.CreationDate.ToUniversalTime().ToString('o'); executable=$_.ExecutablePath} }) | ConvertTo-Json -Compress";
+export class NativeProcessInspector implements ProcessInspector {
+  async list(): Promise<ProcessIdentity[]> {
+    if (process.platform === 'win32') {
+      const shell = path.join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const { stdout } = await execute(shell, ['-NoProfile', '-NonInteractive', '-Command', windowsSnapshot], { timeout: 10_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+      const values: unknown = JSON.parse(stdout.replace(/^\uFEFF/, ''));
+      if (!Array.isArray(values)) throw new Error('Process inspection failed');
+      return values.filter((value): value is ProcessIdentity => !!value && typeof value === 'object'
+        && Number.isInteger(value.pid) && value.pid > 0 && Number.isInteger(value.parentPid)
+        && typeof value.createdAt === 'string' && !!value.createdAt && typeof value.executable === 'string' && !!value.executable);
+    }
+    const { stdout } = await execute('ps', ['-axo', 'pid=,ppid=,lstart=,comm='], { timeout: 5_000, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
+    return stdout.split('\n').flatMap(line => {
+      const match = /^\s*(\d+)\s+(\d+)\s+(.{24})\s+(.+?)\s*$/.exec(line);
+      return match ? [{ pid: Number(match[1]), parentPid: Number(match[2]), createdAt: match[3]!, executable: match[4]! }] : [];
+    });
+  }
+  async stopTree(root: ProcessIdentity, children: ProcessIdentity[]): Promise<void> {
+    const current = await this.list();
+    const targets = [...children].reverse().concat(root);
+    const rootNow = current.find(value => sameProcess(value, root));
+    if (process.platform === 'win32' && rootNow) {
+      await execute(path.join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'taskkill.exe'), ['/PID', String(root.pid), '/T', '/F'], { timeout: 10_000, windowsHide: true, maxBuffer: 64_000 });
+    } else {
+      for (const target of targets) if (current.some(value => sameProcess(value, target))) {
+        try { process.kill(target.pid, 'SIGTERM'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+      }
+    }
+    // Re-check identities, not just PIDs. Never report stopped until all captured
+    // members are absent. Unknown/orphaned trees remain blocked for inspection.
+    for (let attempt = 0; attempt < 15; attempt++) {
+      const observed = await this.list();
+      if (!targets.some(target => observed.some(value => sameProcess(value, target)))) return;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    throw new Error('Process tree stop unverified');
+  }
+}

@@ -1,0 +1,158 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { closeSync } from 'node:fs';
+import { needsApproval, validApproval, type ScriptTask, type TaskResult } from '@remote/protocol';
+import { ExecutionLedger, type ProcessIdentity } from './ledger.js';
+import { ScriptRegistry } from './script-registry.js';
+import { descendants, NativeProcessInspector, sameProcess, type ProcessInspector } from './processes.js';
+import { WorkerLogs } from './logs.js';
+
+const safeEnvKeys = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'LANG', 'LC_ALL', 'TZ']);
+export function workerEnvironment(): NodeJS.ProcessEnv { return Object.fromEntries(Object.entries(process.env).filter(([key]) => safeEnvKeys.has(key.toUpperCase()))); }
+export class ScriptSupervisor {
+  private readonly active = new Set<string>();
+  private monitoring = false;
+  constructor(readonly registry: ScriptRegistry, readonly ledger: ExecutionLedger, readonly logs: WorkerLogs,
+    private readonly secret: string, private readonly inspector: ProcessInspector = new NativeProcessInspector(),
+    private readonly launch: typeof spawn = spawn,
+  ) {}
+  async execute(task: ScriptTask): Promise<void> {
+    if (this.ledger.get(task.id)) { this.ledger.replay(task.id); return; }
+    if (Date.parse(task.expiresAt) <= Date.now()) { this.ledger.reject(task, { code: 'EXPIRED' }); return; }
+    if (Date.parse(task.expiresAt) > Date.now()+180_000) { this.ledger.reject(task, { code: 'POLICY_DENIED' }); return; }
+    if (task.payload.configRevision !== this.registry.snapshot.configRevision) { this.ledger.reject(task, { code: 'CONFIG_CHANGED' }); return; }
+    if (!this.registry.get(task.payload.projectId, task.payload.scriptId) || !validApproval(task, this.secret)) {
+      this.ledger.reject(task, { code: 'POLICY_DENIED' }); return;
+    }
+    const key = `${task.payload.projectId}/${task.payload.scriptId}`;
+    if (this.active.has(key)) { this.ledger.reject(task, { code: 'BUSY' }); return; }
+    let accepted: ReturnType<ExecutionLedger['accept']>;
+    try { accepted = this.ledger.accept(task); }
+    catch { this.ledger.reject(task, { code: 'POLICY_DENIED' }); return; }
+    if (accepted === 'duplicate') { this.ledger.replay(task.id); return; }
+    if (accepted === 'busy') { this.ledger.reject(task, { code: 'BUSY' }); return; }
+    this.active.add(key);
+    try {
+      this.ledger.emit(task.id, 'running');
+      let result: TaskResult;
+      switch (task.payload.action) {
+        case 'logs': result = { code: 'LOGS', text: this.logs.tail(key, task.payload.lines) }; break;
+        case 'status': result = await this.status(key); break;
+        case 'start': result = await this.start(task, key); break;
+        case 'stop': result = await this.stop(key, task); break;
+        case 'restart': {
+          const stopped = await this.stop(key, task);
+          if (stopped.processStatus !== 'stopped') result = stopped;
+          else if (!validApproval(task,this.secret) || Date.parse(task.expiresAt) <= Date.now()) result = { code: 'EXPIRED',processStatus: 'stopped' };
+          else result = await this.start(task,key);
+          break;
+        }
+      }
+      const unknown = result.processStatus === 'unknown';
+      const failed = ['SCRIPT_FAILED', 'EXECUTION_FAILED', 'POLICY_DENIED', 'EXPIRED', 'CONFIG_CHANGED'].includes(result.code);
+      this.ledger.emit(task.id, unknown ? 'unknown' : failed ? 'failed' : 'completed', result);
+    } catch {
+      this.ledger.emit(task.id, 'unknown', { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' });
+    } finally { this.active.delete(key); }
+  }
+  private async status(key: string): Promise<TaskResult> {
+    const process = this.ledger.process(key);
+    if (!process || process.status === 'stopped') return { code: 'STATUS', processStatus: 'stopped' };
+    if (!process.identity) return { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' };
+    const list = await this.inspector.list();
+    if (list.some(value => sameProcess(value, process.identity!))) {
+      return { code: 'STATUS', processStatus: 'running', pid: process.identity.pid };
+    }
+    if (process.children.some(child => list.some(value => sameProcess(child, value)))) return { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' };
+    // If the root exited without a verified tree stop, untracked descendants
+    // could remain. Never infer a safe duplicate start from root absence alone.
+    return { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' };
+  }
+  private async start(task: ScriptTask, key: string): Promise<TaskResult> {
+    const previous = await this.status(key);
+    const configurationHash = this.registry.fingerprint(task.payload.projectId,task.payload.scriptId);
+    if (previous.processStatus === 'running') return { ...previous,
+      code: this.ledger.process(key)?.configurationHash === configurationHash ? 'ALREADY_RUNNING' : 'CONFIG_CHANGED' };
+    if (previous.processStatus === 'unknown') return previous;
+    if (Date.parse(task.expiresAt) <= Date.now() || !validApproval(task, this.secret)) return { code: 'EXPIRED' };
+    const script = this.registry.get(task.payload.projectId, task.payload.scriptId)!;
+    // Persist uncertainty before side effects; a crash in the spawn gap blocks
+    // another start rather than claiming exactly-once execution.
+    this.ledger.saveProcess({ key, taskId: task.id, identity: null, children: [], status: 'unknown', configurationHash });
+    const fd = this.logs.open(key);
+    let child: ChildProcess;
+    try {
+      child = this.launch(script.executable, script.args, { cwd: script.workingDirectory,
+        shell: false, windowsHide: true, detached: true, stdio: ['ignore', fd, fd], env: workerEnvironment() });
+      await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+    } catch {
+      this.ledger.saveProcess({ key, taskId: task.id, identity: null, children: [], status: 'stopped' });
+      return { code: 'EXECUTION_FAILED', processStatus: 'stopped' };
+    } finally { closeSync(fd); }
+    child.unref();
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const list = await this.inspector.list();
+      const identity = list.find(value => value.pid === child.pid);
+      if (identity && this.sameExecutable(identity, script.executable)) {
+        this.ledger.saveProcess({ key, taskId: task.id, identity, children: descendants(identity, list), status: 'running', configurationHash });
+        return { code: 'STARTED', processStatus: 'running', pid: identity.pid };
+      }
+      if (child.exitCode !== null) {
+        this.ledger.saveProcess({ key, taskId: task.id, identity: null, children: [], status: 'stopped' });
+        return { code: child.exitCode === 0 ? 'EXITED' : 'SCRIPT_FAILED', processStatus: 'stopped', exitCode: child.exitCode };
+      }
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    return { code: 'START_UNCERTAIN', processStatus: 'unknown' };
+  }
+  private sameExecutable(identity: ProcessIdentity, executable: string): boolean {
+    return process.platform === 'win32' ? identity.executable.toLowerCase() === executable.toLowerCase() : identity.executable === executable;
+  }
+  private async stop(key: string, task: ScriptTask): Promise<TaskResult> {
+    const process = this.ledger.process(key);
+    if (!process || process.status === 'stopped') return { code: 'NOT_RUNNING', processStatus: 'stopped' };
+    if (!process.identity) return { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' };
+    const list = await this.inspector.list();
+    if (!list.some(value => sameProcess(value, process.identity!))) return { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' };
+    const children = descendants(process.identity, list);
+    if (Date.parse(task.expiresAt) <= Date.now() || !validApproval(task, this.secret)) return { code: 'EXPIRED' };
+    this.ledger.saveProcess({ ...process, children, status: 'unknown' });
+    await this.inspector.stopTree(process.identity, children);
+    this.ledger.saveProcess({ ...process, children: [], status: 'stopped' });
+    return { code: 'STOPPED', processStatus: 'stopped' };
+  }
+  async reconcile(ids: string[]): Promise<void> {
+    for (const id of ids) {
+      const task = this.ledger.get(id);
+      if (!task || this.active.has(`${task.task.payload.projectId}/${task.task.payload.scriptId}`)) continue;
+      if (task.status !== 'unknown') { this.ledger.replay(id); continue; }
+      const key = `${task.task.payload.projectId}/${task.task.payload.scriptId}`;
+      const managed = this.ledger.process(key);
+      if (task.task.payload.action === 'logs') {
+        this.ledger.emit(id,'completed',{ code: 'LOGS',text: this.logs.tail(key,task.task.payload.lines) }); continue;
+      }
+      const observed = await this.status(key).catch((): TaskResult => ({ code: 'PROCESS_UNKNOWN', processStatus: 'unknown' }));
+      if (task.task.payload.action === 'status') this.ledger.emit(id,observed.processStatus === 'unknown' ? 'unknown' : 'completed',observed);
+      else if (['start','restart'].includes(task.task.payload.action) && observed.processStatus === 'running' && (task.task.payload.action === 'start' || managed?.taskId === id)) this.ledger.emit(id, 'completed', { ...observed, code: 'STARTED' });
+      else if (needsApproval(task.task.payload.action) && task.task.payload.action === 'stop' && this.ledger.process(key)?.status === 'stopped') this.ledger.emit(id, 'completed', { code: 'STOPPED', processStatus: 'stopped' });
+      else if (!managed) this.ledger.emit(id,'failed',{ code: 'EXECUTION_FAILED',processStatus: 'stopped' });
+      else this.ledger.emit(id, 'unknown', { code: 'PROCESS_UNKNOWN', processStatus: 'unknown' });
+    }
+  }
+  rotateLogs(): void { for (const project of this.registry.snapshot.projects) for (const script of project.scripts) this.logs.rotate(`${project.id}/${script.id}`); }
+  async monitor(): Promise<void> {
+    if (this.monitoring) return;
+    this.monitoring = true;
+    try {
+      const managed = this.ledger.processes().filter(value => value.status === 'running' && value.identity);
+      if (!managed.length) return;
+      const list = await this.inspector.list();
+      for (const previous of managed) {
+        const current = this.ledger.process(previous.key);
+        if (!current || current.status !== 'running' || current.taskId !== previous.taskId) continue;
+        const alive = list.some(value => sameProcess(value,previous.identity!));
+        this.ledger.saveProcess({ ...current,status: alive ? 'running' : 'unknown',
+          children: alive ? descendants(previous.identity!,list) : current.children });
+      }
+    } finally { this.monitoring = false; }
+  }
+}

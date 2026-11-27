@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { registrySnapshotSchema, scriptTaskSchema, taskEventPayloadSchema } from './tasks.js';
+export * from './tasks.js';
 
 export const HEARTBEAT_MS = 15_000;
 export const OFFLINE_MS = 45_000;
@@ -59,12 +61,14 @@ const envelope = {
 export const agentEventSchema = z.discriminatedUnion('type', [
   z.object({ ...envelope, type: z.literal('agent.register'), payload: z.object({
     agentVersion: z.literal('0.1.0'), metrics: metricsSchema,
-    capabilities: z.array(z.enum(['system.status', 'codex.usage'])).min(1).max(2),
+    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control'])).min(1).max(3),
   }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('agent.heartbeat'), payload: z.object({ metrics: metricsSchema }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('codex.usage.result'), payload: z.object({
     requestId: z.string().uuid(), result: usageResultSchema,
   }).strict() }).strict(),
+  z.object({ ...envelope, type: z.literal('script.registry'), payload: registrySnapshotSchema }).strict(),
+  z.object({ ...envelope, type: z.literal('task.event'), payload: taskEventPayloadSchema }).strict(),
 ]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
 export const controllerEventSchema = z.discriminatedUnion('type', [z.object({
@@ -74,7 +78,11 @@ export const controllerEventSchema = z.discriminatedUnion('type', [z.object({
 }).strict(), z.object({
   ...envelope, type: z.literal('codex.usage.request'), expiresAt: z.string().datetime(),
   payload: z.object({ requestId: z.string().uuid() }).strict(),
-}).strict()]);
+}).strict(),
+z.object({ ...envelope, type: z.literal('task.execute'), payload: scriptTaskSchema }).strict(),
+z.object({ ...envelope, type: z.literal('event.ack'), payload: z.object({ eventId: z.string().uuid() }).strict() }).strict(),
+z.object({ ...envelope, type: z.literal('task.reconcile'), payload: z.object({ taskIds: z.array(z.string().uuid()).max(50) }).strict() }).strict(),
+]);
 
 export function isOwnerPrivateChat(ownerId: number, userId: number | undefined, chatType: string | undefined): boolean {
   return Number.isSafeInteger(ownerId) && ownerId > 0 && userId === ownerId && chatType === 'private';

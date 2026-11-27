@@ -1,0 +1,65 @@
+import { randomUUID } from 'node:crypto';
+import { taskPayloadSchema, type RegistrySnapshot, type TaskEventPayload, type TaskPayload } from '@remote/protocol';
+import type { AgentRegistry } from './agents.js';
+import type { TaskRecord, TaskStore } from './task-store.js';
+
+export function formatTask(task: TaskRecord): string {
+  return [`Task ${task.id}`, `${task.agentId} / ${task.payload.projectId}/${task.payload.scriptId}`,
+    `Action: ${task.payload.action}`, `Status: ${task.status}`, `Berlaku sampai: ${new Date(task.expiresAt).toISOString()}`,
+    ...(task.status === 'awaiting_approval' ? [`Revisi: ${task.payload.configRevision.slice(0,12)}`, 'Approval single-use; tidak mengeksekusi tanpa persetujuan.'] : []),
+    ...(task.result ? [`Hasil: ${task.result.code}`, ...(task.result.processStatus ? [`Proses: ${task.result.processStatus}`] : []),
+      ...(task.result.pid ? [`PID: ${task.result.pid}`] : []), ...(task.result.text ? [task.result.text] : [])] : []),
+  ].join('\n').slice(0,4000);
+}
+export class TaskService {
+  private busy = false;
+  private reconcileAt = 0;
+  private closed = false;
+  constructor(readonly store: TaskStore, private readonly agents: AgentRegistry, readonly agentId: string,
+    private readonly secret: string, private readonly send: (id: string, message: object) => boolean,
+    private readonly allowedActor?: string,
+  ) {}
+  online(): boolean { return !!this.agents.list().find(agent => agent.id === this.agentId && agent.online && agent.capabilities?.includes('script.control')); }
+  async register(value: RegistrySnapshot): Promise<void> { await this.store.registry(this.agentId,value); }
+  async heartbeat(): Promise<void> { if (!this.closed) await this.store.heartbeat(this.agentId); }
+  async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number): Promise<TaskRecord> {
+    if (this.allowedActor && actorId !== this.allowedActor) throw new Error('UNAUTHORIZED');
+    if (!this.online()) throw new Error('AGENT_OFFLINE');
+    const registry = await this.store.scripts(this.agentId);
+    if (!registry?.projects.some(project => project.id === projectId && project.scripts.some(script => script.id === scriptId))) throw new Error('UNKNOWN_SCRIPT');
+    const payload = taskPayloadSchema.parse({ action,projectId,scriptId,lines,configRevision: registry.configRevision });
+    return this.store.create(actorId,this.agentId,payload,`telegram:${actorId}:${updateId}`);
+  }
+  async approve(id: string, actor: string, accept: boolean): Promise<TaskRecord | undefined> {
+    if (this.allowedActor && actor !== this.allowedActor) return;
+    if (accept && !this.online()) throw new Error('AGENT_OFFLINE');
+    return this.store.approve(id,actor,accept);
+  }
+  async event(value: TaskEventPayload): Promise<boolean> { return this.store.event(this.agentId,value); }
+  async disconnect(): Promise<void> { await this.store.recover(this.agentId,true); }
+  async tick(): Promise<void> {
+    if (this.busy || this.closed) return;
+    this.busy = true;
+    try {
+      await this.store.recover(this.agentId);
+      if (!this.online()) return;
+      if (Date.now() - this.reconcileAt > 10_000) {
+        this.reconcileAt = Date.now();
+        const ids = await this.store.uncertain(this.agentId);
+        if (ids.length) this.send(this.agentId, this.message('task.reconcile', { taskIds: ids }));
+      }
+      const task = await this.store.claim(this.agentId,this.secret,this.allowedActor);
+      // Persist dispatched before network I/O. A lost send is unknown; never
+      // replay task.execute merely because no acknowledgement arrived.
+      if (task && (this.closed || !this.send(this.agentId,this.message('task.execute',task)))) await this.disconnect();
+    } finally { this.busy = false; }
+  }
+  async close(): Promise<void> {
+    this.closed = true;
+    while (this.busy) await new Promise(resolve => setTimeout(resolve,50));
+    await this.disconnect();
+  }
+  private message(type: string, payload: object) {
+    return { version: 1,messageId: randomUUID(),agentId: this.agentId,timestamp: new Date().toISOString(),type,payload };
+  }
+}

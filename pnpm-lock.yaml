@@ -65,6 +65,9 @@ importers:
       grammy:
         specifier: ^1.36.0
         version: 1.48.0
+      mysql2:
+        specifier: ^3.14.0
+        version: 3.24.6(@types/node@22.20.6)
       pino:
         specifier: ^9.7.0
         version: 9.14.0

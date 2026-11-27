@@ -5,6 +5,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { ControllerConfig } from './config.js';
 import { AgentRegistry } from './agents.js';
 import { UsageService } from './usage.js';
+import { TaskService } from './tasks.js';
+import type { TaskStore } from './task-store.js';
 
 export function validAgentCredentials(expectedId: string, expectedToken: string, id: string | undefined, authorization: string | undefined): boolean {
   if (id !== expectedId || !authorization?.startsWith('Bearer ')) return false;
@@ -12,19 +14,23 @@ export function validAgentCredentials(expectedId: string, expectedToken: string,
   return timingSafeEqual(hash(authorization.slice(7)), hash(expectedToken));
 }
 
-export function createController(config: ControllerConfig) {
+export function createController(config: ControllerConfig, taskStore?: TaskStore) {
   const app = Fastify({ logger: {
     level: config.LOG_LEVEL,
     redact: ['req.headers.authorization', 'req.headers.cookie', 'token', 'password'],
   }, disableRequestLogging: true, bodyLimit: MAX_PAYLOAD_BYTES });
   const registry = new AgentRegistry();
   const sockets = new Map<string, WebSocket>();
-  const usage = new UsageService(registry, (id, message) => {
+  const send = (id: string, message: object) => {
     const ws = sockets.get(id);
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > MAX_PAYLOAD_BYTES*8) return false;
     try { ws.send(JSON.stringify(message)); return true; }
     catch { return false; }
-  });
+  };
+  const usage = new UsageService(registry,send);
+  const tasks = taskStore ? new TaskService(taskStore,registry,config.AGENT_ID,config.AGENT_TOKEN,send,config.TELEGRAM_OWNER_ID) : undefined;
+  const taskTimer = setInterval(() => { void tasks?.tick().catch(() => app.log.error('Task queue operation failed; no task automatically replayed')); },1000);
+  taskTimer.unref();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES, perMessageDeflate: false });
 
   // Deliberately contains no registry, credentials, or machine metrics.
@@ -41,6 +47,8 @@ export function createController(config: ControllerConfig) {
     wss.handleUpgrade(request, socket, head, ws => {
       const agentId = config.AGENT_ID;
       let registered = false;
+      let durableEvents = Promise.resolve();
+      let pendingEvents = 0;
       let lastSeen = Date.now();
       const registrationTimeout = setTimeout(() => ws.close(1008, 'Registration timeout'), 10_000);
       registrationTimeout.unref();
@@ -68,7 +76,10 @@ export function createController(config: ControllerConfig) {
           registered = true;
           clearTimeout(registrationTimeout);
           const previous = sockets.get(agentId);
-          if (previous) usage.disconnect(agentId);
+          if (previous) {
+            usage.disconnect(agentId);
+            void tasks?.disconnect().catch(() => app.log.error('Could not persist replaced Agent state'));
+          }
           sockets.set(agentId, ws);
           previous?.close(1000, 'Replaced by new connection');
           ws.send(JSON.stringify({
@@ -81,11 +92,28 @@ export function createController(config: ControllerConfig) {
         }
         if (sockets.get(agentId) !== ws) { ws.close(1008, 'Connection superseded'); return; }
         lastSeen = Date.now();
-        if (event.type === 'codex.usage.result') {
+        if (event.type === 'script.registry' || event.type === 'task.event') {
+          if (!tasks) return;
+          if (!registry.list().some(agent => agent.id === agentId && agent.capabilities?.includes('script.control'))) {
+            ws.close(1008,'Script capability not registered'); return;
+          }
+          if (pendingEvents >= 100) { ws.close(1013,'Persistence backpressure'); return; }
+          pendingEvents++;
+          durableEvents = durableEvents.then(async () => {
+            if (ws.readyState !== WebSocket.OPEN || sockets.get(agentId) !== ws) return;
+            if (event.type === 'script.registry') await tasks.register(event.payload);
+            else if (await tasks.event(event.payload)) {
+              if (ws.readyState === WebSocket.OPEN) send(agentId, { version: 1,messageId: randomUUID(),agentId,
+                timestamp: new Date().toISOString(),type: 'event.ack',payload: { eventId: event.payload.eventId } });
+            }
+          }).catch(() => app.log.error({ agentId },'Task persistence failed; event not acknowledged'))
+            .finally(() => { pendingEvents--; });
+        } else if (event.type === 'codex.usage.result') {
           usage.accept(agentId, event.payload.requestId, event.payload.result);
         } else {
           registry.observe(agentId, event.payload.metrics, lastSeen);
           if (event.type === 'agent.register') registry.setCapabilities(agentId, event.payload.capabilities);
+          else void tasks?.heartbeat().catch(() => app.log.warn('Agent heartbeat metadata could not be persisted'));
         }
       });
       ws.on('close', () => {
@@ -95,6 +123,7 @@ export function createController(config: ControllerConfig) {
           sockets.delete(agentId);
           registry.disconnect(agentId);
           usage.disconnect(agentId);
+          void tasks?.disconnect().catch(() => app.log.error('Could not persist disconnected task state'));
           app.log.info({ agentId }, 'Agent disconnected');
         }
       });
@@ -103,8 +132,10 @@ export function createController(config: ControllerConfig) {
 
   app.addHook('onClose', async () => {
     usage.close();
+    clearInterval(taskTimer);
+    await tasks?.close();
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
   });
-  return { app, registry, usage };
+  return { app, registry, usage, tasks };
 }
