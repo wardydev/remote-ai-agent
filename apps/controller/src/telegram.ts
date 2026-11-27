@@ -29,6 +29,7 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
 ) {
   const bot = new Bot(token);
   const recentUpdates = new Set<number>();
+  let resetAiContext: ((actor: string) => void) | undefined;
   let nextAllowedAt = 0;
   bot.use(async (ctx, next) => {
     if (!isOwnerPrivateChat(ownerId, ctx.from?.id, ctx.chat?.type)) return;
@@ -40,6 +41,7 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
       if (Date.now() < nextAllowedAt) return;
       nextAllowedAt = Date.now() + 1_000;
     }
+    if (ctx.message?.text?.startsWith('/')) resetAiContext?.(String(ctx.from!.id));
     await next();
   });
   bot.command(['start', 'help'], ctx => ctx.reply(
@@ -73,7 +75,7 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
       .catch(() => console.error('Usage notification failed; raw error omitted.'));
   });
   installTaskCommands(bot,options.tasks);
-  installAiCommands(bot,options);
+  resetAiContext = installAiCommands(bot,options);
   bot.on('message', ctx => ctx.reply('Gunakan /help untuk melihat command yang tersedia.'));
   // Never log the raw Telegram error: it may contain a token-bearing URL.
   bot.catch(() => console.error('Telegram request failed; credential and raw payload omitted.'));

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentRegistry } from '../apps/controller/src/agents.js';
 import { createTelegramBot } from '../apps/controller/src/telegram.js';
 import type { TaskService } from '../apps/controller/src/tasks.js';
 import type { TaskRecord } from '../apps/controller/src/task-store.js';
 import { deliverTaskNotifications } from '../apps/controller/src/task-telegram.js';
 import type { IntentProvider } from '../apps/controller/src/intent.js';
+afterEach(() => vi.restoreAllMocks());
 
 function fixture(intent?: IntentProvider) {
   const task: TaskRecord = { id: randomUUID(),actorId: '123',agentId: 'rdp-01',status: 'awaiting_approval',sequence: 0,version: 1,
@@ -30,6 +31,15 @@ function fixture(intent?: IntentProvider) {
       data: `ap:${task.approvalId}:yes`,message: { message_id: 55,date: 1,chat: { id: 123,type: 'private',first_name: 'Owner' } } } };
   }
   return { bot,service,calls,task,message,callback };
+}
+function sequence(f: ReturnType<typeof fixture>) {
+  let offset = 0; let id = 1000; const now = Date.now.bind(Date);
+  vi.spyOn(Date,'now').mockImplementation(() => now()+offset);
+  return async (text: string) => {
+    offset += 1500; const update = f.message(text); update.update_id = ++id;
+    if (update.message && !text.startsWith('/')) delete update.message.entities;
+    await f.bot.handleUpdate(update); await new Promise(resolve => setImmediate(resolve));
+  };
 }
 describe('task Telegram commands with fake delivery', () => {
   it('requests stop approval bound to a durable task and stores the delivery target', async () => {
@@ -79,7 +89,7 @@ describe('task Telegram commands with fake delivery', () => {
     expect(f.calls.some(call => String(JSON.stringify(call.payload.reply_markup)).includes('ap:'))).toBe(true);
   });
   it('does not schedule an ambiguous intent or accept natural language from a different user',async () => {
-    const classify = vi.fn(async () => ({ intent: { decision: 'clarify' as const,action: null,target: null } }));
+    const classify = vi.fn<IntentProvider['classify']>(async () => ({ intent: { decision: 'clarify',action: null,target: null } }));
     let f = fixture({ classify }); let update = f.message('nyalakan'); if (update.message) delete update.message.entities;
     await f.bot.handleUpdate(update); await vi.waitFor(() => expect(f.calls.length).toBe(2)); expect(f.service.submit).not.toHaveBeenCalled();
     classify.mockClear(); f = fixture({ classify }); update = f.message('matikan projek',456); if (update.message) delete update.message.entities;
@@ -88,5 +98,55 @@ describe('task Telegram commands with fake delivery', () => {
   it('persists owner cancellation without creating a worker stop task',async () => {
     const f = fixture(); await f.bot.handleUpdate(f.message(`/cancel ${f.task.id}`));
     expect(f.service.store.cancel).toHaveBeenCalledWith(f.task.id,'123'); expect(f.service.submit).not.toHaveBeenCalled();
+  });
+  it('handles the reported API-only sentence even if the model returns clarify',async () => {
+    const classify = vi.fn<IntentProvider['classify']>(async () => ({ intent: { decision: 'clarify',action: null,target: null } }));
+    const f = fixture({ classify }); await sequence(f)('Nyalakan API projek bot-check saja, jangan jalankan bot login PHP.');
+    expect(f.service.submit).toHaveBeenCalledWith('123','start','bot-check','api',50,1001,undefined);
+    expect(f.calls.some(call => String(call.payload.text).startsWith('Mohon perjelas'))).toBe(false);
+  });
+  it('resolves project API as the answer to a missing-target request without recursive context',async () => {
+    const classify = vi.fn<IntentProvider['classify']>(async () => ({ intent: { decision: 'clarify',action: null,target: null } }));
+    const f = fixture({ classify }); const send = sequence(f);
+    await send('nyalakan'); expect(f.service.submit).not.toHaveBeenCalled();
+    await send('project API');
+    expect(f.service.submit).toHaveBeenCalledExactlyOnceWith('123','start','bot-check','api',50,1002,undefined);
+    expect(classify).toHaveBeenLastCalledWith('project API',expect.objectContaining({ clarification: { request: 'nyalakan',answer: 'project API' } }));
+  });
+  it('resets after two unresolved clarifications and cancellation clears the saved request',async () => {
+    const classify = vi.fn<IntentProvider['classify']>(async () => ({ intent: { decision: 'clarify',action: null,target: null } }));
+    const f = fixture({ classify }); const send = sequence(f);
+    await send('tolong'); await send('yang itu');
+    expect(f.calls.some(call => String(call.payload.text).includes('klarifikasi direset'))).toBe(true);
+    await send('project API'); expect(classify.mock.calls[2]?.[1]).not.toHaveProperty('clarification');
+    await send('batal'); await send('project API'); expect(classify.mock.calls[3]?.[1]).not.toHaveProperty('clarification'); expect(f.service.submit).not.toHaveBeenCalled();
+  });
+  it('checks the API directly for the reported @codex status question even when analysis is disabled',async () => {
+    const classify = vi.fn(); const f = fixture({ classify });
+    f.service.store.scripts.mockImplementation(async () => ({ configRevision: 'a'.repeat(64),projects: [{ id: 'bot-check',name: 'Bot',analysisEnabled: false,scripts: [{ id: 'api',role: 'api',type: 'long-running' },{ id: 'bot-login',role: 'bot-login',type: 'long-running' }] }] }));
+    await sequence(f)('@codex apakah saat ini projek bot check kita jalan?');
+    expect(classify).not.toHaveBeenCalled(); expect(f.service.submit).toHaveBeenCalledExactlyOnceWith('123','status','bot-check','api',50,1001);
+  });
+  it('routes a plain status question directly without asking either model',async () => {
+    const classify = vi.fn(); const f = fixture({ classify });
+    await sequence(f)('apakah projek bot check sedang berjalan?');
+    expect(classify).not.toHaveBeenCalled(); expect(f.service.submit).toHaveBeenCalledExactlyOnceWith('123','status','bot-check','api',50,1001);
+  });
+  it('selects API source for an API investigation rather than defaulting to PHP',async () => {
+    const f = fixture(); await sequence(f)('@codex periksa kode API, kenapa sering timeout?');
+    expect(f.service.submit).toHaveBeenCalledWith('123','analyze','bot-check','api',50,1001,'periksa kode API, kenapa sering timeout?');
+  });
+  it('clears pending clarification when the owner uses a direct command',async () => {
+    const classify = vi.fn<IntentProvider['classify']>(async () => ({ intent: { decision: 'clarify',action: null,target: null } }));
+    const f = fixture({ classify }); const send = sequence(f);
+    await send('nyalakan'); await send('/scripts bot-check/api'); await send('project API');
+    expect(classify.mock.calls[1]?.[1]).not.toHaveProperty('clarification');
+    expect(f.service.submit).toHaveBeenCalledTimes(1); expect(f.service.submit).toHaveBeenCalledWith('123','status','bot-check','api',50,1002);
+  });
+  it('does not resume a pending mutation after a negative clarification answer',async () => {
+    const classify = vi.fn<IntentProvider['classify']>().mockResolvedValueOnce({ intent: { decision: 'clarify',action: null,target: null } }).mockResolvedValueOnce({ intent: { decision: 'action',action: 'start',target: 'project' } });
+    const f = fixture({ classify }); const send = sequence(f);
+    await send('nyalakan'); await send('jangan jalankan API'); expect(f.service.submit).not.toHaveBeenCalled();
+    expect(f.calls.some(call => String(call.payload.text).includes('Tidak ada tindakan'))).toBe(true);
   });
 });

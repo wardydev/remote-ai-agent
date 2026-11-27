@@ -9,6 +9,7 @@ import { ScriptRegistry } from './script-registry.js';
 import { WorkerLogs } from './logs.js';
 import { descendants, NativeProcessInspector, sameProcess, type ProcessInspector } from './processes.js';
 import { resolveCodexExecutable } from './codex-usage.js';
+import { analysisFailure } from './analysis-diagnostics.js';
 
 // Each turn receives evidence as data, never access to the live project. No CLI
 // fallback relaxes these restrictions if an installed version rejects them.
@@ -121,27 +122,45 @@ export class CodexAnalysis {
     } finally { this.active = undefined; this.cancelled.delete(task.id); }
   }
   private async invoke(task: ScriptTask,directory: string,input: string,timeoutMs: number,signal: AbortSignal): Promise<TaskResult> {
-    const located = resolveCodexExecutable(this.executable);
-    const candidate = path.isAbsolute(located) ? located : (process.env.PATH ?? '').split(path.delimiter).map(directory => path.join(directory,located)).find(file => existsSync(file));
-    if (!candidate) throw new Error('Codex executable unavailable');
-    const executable = realpathSync(candidate);
+    let executable: string;
+    try {
+      const located = resolveCodexExecutable(this.executable);
+      const candidate = path.isAbsolute(located) ? located : (process.env.PATH ?? '').split(path.delimiter).map(directory => path.join(directory,located)).find(file => existsSync(file));
+      if (!candidate) throw new Error('Codex executable unavailable');
+      executable = realpathSync(candidate);
+    } catch { return analysisFailure({ exitCode: null,diagnostics: '',spawnError: 'ENOENT' }); }
     this.ledger.analysisJob(task.id,{ identity: null,directory });
     let child: ChildProcessWithoutNullStreams;
     try { child = this.launch(executable,analysisArguments(),{ cwd: directory,shell: false,windowsHide: true,detached: true,env: analysisEnvironment(),stdio: ['pipe','pipe','pipe'] }) as ChildProcessWithoutNullStreams; }
-    catch { this.ledger.clearAnalysisJob(task.id); throw new Error('Spawn failed'); }
-    let identity: ProcessIdentity | undefined; let report = ''; let buffer = ''; let bytes = 0; let closed = false; let spawnFailed = false;
+    catch (error) { this.ledger.clearAnalysisJob(task.id); return analysisFailure({ exitCode: null,diagnostics: '',spawnError: (error as NodeJS.ErrnoException).code ?? 'UNKNOWN' }); }
+    let identity: ProcessIdentity | undefined; let report = ''; let buffer = ''; let bytes = 0; let closed = false; let spawnError: string | undefined;
+    let diagnostics = ''; let failedTurn = false; let terminationSignal: string | undefined;
+    const diagnostic = (text: string) => { diagnostics = (diagnostics+text+'\n').slice(-16_384); };
     const decoder = new StringDecoder('utf8');
-    const completion = new Promise<number | null>(resolve => { child.once('error',() => { spawnFailed = true; closed = true; resolve(null); }); child.once('close',code => { closed = true; resolve(code); }); });
+    const completion = new Promise<number | null>(resolve => {
+      child.once('error',error => { spawnError = (error as NodeJS.ErrnoException).code ?? 'UNKNOWN'; closed = true; resolve(null); });
+      child.once('close',(code,signal) => { closed = true; terminationSignal = signal ?? undefined; resolve(code); });
+    });
     let overflow = false;
-    child.stderr.on('data',(chunk: Buffer) => { bytes += chunk.length; if (bytes > 1_048_576) overflow = true; });
+    const stderrDecoder = new StringDecoder('utf8');
+    child.stderr.on('data',(chunk: Buffer) => { bytes += chunk.length; diagnostic(stderrDecoder.write(chunk)); if (bytes > 1_048_576) overflow = true; });
+    const parseLine = (line: string) => {
+      try {
+        const event = JSON.parse(line);
+        if (event.type === 'item.completed' && event.item?.type === 'agent_message' && typeof event.item.text === 'string') report = event.item.text;
+        if (event.type === 'turn.failed') failedTurn = true;
+        if (event.type === 'error' || event.type === 'turn.failed') {
+          for (const message of [event.message,event.error?.message,typeof event.error === 'string' ? event.error : undefined]) if (typeof message === 'string') diagnostic(message);
+        }
+      } catch { /* Non-JSON diagnostics never become a report. */ }
+    };
     child.stdout.on('data',(chunk: Buffer) => {
       bytes += chunk.length; if (bytes > 1_048_576) { overflow = true; return; }
       buffer += decoder.write(chunk);
       let newline: number;
       while ((newline = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0,newline); buffer = buffer.slice(newline+1);
-        try { const event = JSON.parse(line); if (event.type === 'item.completed' && event.item?.type === 'agent_message' && typeof event.item.text === 'string') report = event.item.text; }
-        catch { /* drain diagnostics, never publish raw stdout/stderr */ }
+        parseLine(line);
       }
     });
     child.stdin.on('error',() => {}); child.stdin.end(input);
@@ -158,12 +177,19 @@ export class CodexAnalysis {
       if (!identity) return { code: 'ANALYSIS_FAILED',processStatus: 'unknown',text: 'Identitas proses Codex belum terverifikasi; perlu pemeriksaan lokal.' };
       const list = await this.inspector.list();
       await this.inspector.stopTree(identity,descendants(identity,list));
-      return { code: signal.aborted ? 'ANALYSIS_CANCELLED' : overflow ? 'ANALYSIS_FAILED' : 'ANALYSIS_TIMEOUT',text: 'Proses investigasi telah dihentikan dan diverifikasi. Proses API/PHP tidak diubah.' };
+      if (overflow && !signal.aborted) {
+        const result = analysisFailure({ exitCode: null,diagnostics,overflow: true });
+        result.text += '\nProses investigasi telah dihentikan dan diverifikasi.';
+        return result;
+      }
+      return { code: signal.aborted ? 'ANALYSIS_CANCELLED' : 'ANALYSIS_TIMEOUT',text: 'Proses investigasi telah dihentikan dan diverifikasi. Proses API/PHP tidak diubah.' };
     }
-    if (spawnFailed) { this.ledger.clearAnalysisJob(task.id); return { code: 'ANALYSIS_FAILED',text: 'Codex tidak dapat dijalankan.' }; }
+    if (spawnError) { this.ledger.clearAnalysisJob(task.id); return analysisFailure({ exitCode: null,diagnostics,spawnError }); }
     const code = await completion;
+    buffer += decoder.end();
+    if (buffer.trim()) parseLine(buffer.trim());
     if (signal.aborted) return { code: 'ANALYSIS_CANCELLED',text: 'Proses investigasi sudah keluar.' };
-    return code === 0 && report && !overflow ? { code: 'ANALYSIS_COMPLETED',text: redactText(report,this.secrets).slice(0,3500) }
-      : { code: 'ANALYSIS_FAILED',text: 'Codex tidak menghasilkan laporan. Periksa login, kuota, dan kompatibilitas konfigurasi lokal; detail mentah tidak dikirim.' };
+    return code === 0 && report && !overflow && !failedTurn ? { code: 'ANALYSIS_COMPLETED',text: redactText(report,this.secrets).slice(0,3500) }
+      : analysisFailure({ exitCode: code,diagnostics,signal: terminationSignal,overflow });
   }
 }

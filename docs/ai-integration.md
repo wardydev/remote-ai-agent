@@ -76,6 +76,10 @@ Gunakan akun Windows yang sudah login ChatGPT (`codex.cmd login status`). Resolu
 
 Contoh bahasa alami: “nyalakan projek”, “jalankan bot login”, “cek status bot login”, “lihat log bot login”, atau “analisis kendala bot login”. Target yang tidak jelas diminta diperjelas. Pertanyaan/negasi tidak diubah menjadi start/stop/restart. Kalimat edit/deploy atau shell bebas belum didukung. Owner/private-chat whitelist tetap berlaku.
 
+Kalimat “Nyalakan API projek bot-check saja, jangan jalankan bot login PHP” menjalankan API saja: negasi diperiksa per target. Jawaban “project API” dapat melengkapi permintaan “nyalakan” yang belum memiliki target. Klarifikasi menyimpan permintaan awal dan jawaban terpisah, bukan percakapan yang terus ditumpuk. Maksimal dua respons klarifikasi yang belum terselesaikan sebelum context direset, dengan masa berlaku 60 detik. `batal`, perpindahan project, dan command eksplisit menghapus klarifikasi. Jawaban negasi/pertanyaan tidak dianggap sebagai persetujuan menjalankan proses.
+
+Pertanyaan status sederhana melalui `/codex` atau `@codex`, misalnya “apakah saat ini projek bot check kita jalan?”, menjadwalkan task `status` untuk API tanpa memanggil model Codex. Penyebutan bot login/PHP memilih loop PHP. Untuk diagnosis kode/log gunakan pertanyaan seperti “@codex analisis kode dan log bot login, kenapa sering timeout?”. Target API yang disebutkan eksplisit pada pertanyaan memilih source API, bukan default PHP.
+
 Stop/restart tetap memerlukan tombol approval single-use. Approval API menampilkan urutan `bot-login → api` dan terikat pada urutan tersebut serta revisi registry. Bila stop PHP tidak terverifikasi, API tidak disentuh. Restart API menjalankan kembali API saja; PHP dijalankan terpisah setelah API siap. Start API tidak otomatis menyalakan PHP.
 
 Status membedakan PID milik Agent, HTTP API siap, dan waktu output terakhir. Kesehatan HTTP bukan bukti browser/login berhasil. Output sepi 15 menit hanya indikasi untuk diperiksa: sleep 120 detik atau cooldown 600 detik dapat normal. Monitoring ini tersedia lewat command/investigasi; belum ada klasifikasi error otomatis berkala atau notifikasi proaktif.
@@ -97,6 +101,21 @@ pnpm.cmd worker:resolve bot-check/bot-login --confirm-tree-stopped
 ```
 
 Jika target investigasi `api`, gunakan `bot-check/api`. Recovery ini juga menyelesaikan task worker unknown pada target tersebut; jangan pakai bila worker/API terkait masih hidup. Tidak ada retry otomatis. Snapshot normal dihapus setelah selesai; snapshot crash yang tidak bisa diverifikasi dipertahankan sampai pemeriksaan lokal. Ringkasan tetap lokal sampai data directory dihapus operator.
+
+### Diagnostik kegagalan Codex
+
+Hasil `ANALYSIS_FAILED` kini menyertakan exit code dan kategori: `CONFIGURATION`, `AUTHENTICATION`, `RATE_LIMIT`, `POLICY`, `NETWORK`, `OUTPUT_LIMIT`, `SPAWN_FAILED`/`EXECUTABLE_NOT_FOUND`, `PROCESS_EXIT`, atau `NO_REPORT`. Kategori menunjukkan pola error yang terdeteksi, bukan kepastian diagnosis untuk semua pesan provider. Jika penyebab belum dikenali, respons menyatakan hal itu. Tidak ada raw stderr, prompt, atau credential yang dikirim; hanya penjelasan tetap dan nama opsi yang ada dalam allowlist.
+
+Untuk memeriksa kompatibilitas konfigurasi Codex di RDP tanpa menjalankan model, dari root repository Windows:
+
+```powershell
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm.cmd analysis:check
+```
+
+Pemeriksaan memakai `codex app-server --print-startup-config` dengan CODEX_HOME sementara, opsi permission/tool yang sama, dan konfigurasi sistem Windows yang berlaku. Tidak mengubah login atau config operator. Keberhasilan check hanya membuktikan konfigurasi diterima, bukan login/kuota/eksekusi investigasi berhasil. Adapter tidak menghapus strict-config, menonaktifkan sandbox, atau mencoba fallback dengan izin lebih longgar saat error. Parser juga menerima event JSONL terakhir tanpa newline dan tidak menganggap pesan progress sebagai laporan berhasil jika turn berakhir gagal.
+
+Setelah memperbarui source Controller dan Agent, jalankan `pnpm build` pada kedua mesin dan restart kedua proses. Perbaikan ini tidak memerlukan migrasi database atau menjalankan ulang `setup:project`; pertahankan registry lokal dan data directory yang sama.
 
 ## Validasi perubahan
 

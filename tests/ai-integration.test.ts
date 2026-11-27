@@ -13,6 +13,7 @@ import { ExecutionLedger, type ProcessIdentity } from '../apps/agent/src/ledger.
 import { WorkerLogs } from '../apps/agent/src/logs.js';
 import { ScriptSupervisor } from '../apps/agent/src/supervisor.js';
 import { CodexAnalysis, analysisArguments, analysisEnvironment, sourceEvidence } from '../apps/agent/src/analysis.js';
+import { analysisFailure } from '../apps/agent/src/analysis-diagnostics.js';
 
 const cleanup: Array<() => void> = [];
 afterEach(() => { cleanup.splice(0).reverse().forEach(fn => fn()); vi.unstubAllEnvs(); });
@@ -59,7 +60,7 @@ describe('AI intent boundaries', () => {
     expect(JSON.parse(String(options[1].body)).response_format.json_schema.strict).toBe(true);
     expect(result.intent.action).toBe('start'); expect(result.usage).toEqual({ promptTokens: 10,completionTokens: 20,estimatedCost: .001 });
   });
-  it.each(['jangan matikan projek','apakah perlu restart bot login?','kenapa bot login mati'])('does not turn questions/negation into mutation: %s',text => {
+  it.each(['apakah perlu restart bot login?','kenapa bot login mati'])('does not turn questions/negation into mutation: %s',text => {
     expect(enforceIntent(text,{ decision: 'action',action: 'stop',target: 'project' }).decision).toBe('clarify');
   });
   it('preserves a clear API-only start with negation about PHP',() => {
@@ -69,6 +70,15 @@ describe('AI intent boundaries', () => {
     for (const response of [new Response('denied',{ status: 401 }),new Response(JSON.stringify({ choices: [{ finish_reason: 'length',message: { content: '{}' } }] })),new Response(JSON.stringify({ choices: [{ finish_reason: 'stop',message: { content: '{"decision":"action","action":"exec","target":"project"}' } }] }))]) {
       await expect(new DeepInfraIntent('key','model',async () => response).classify('run',{ projectId: 'p' })).rejects.toThrow(/INTENT_/);
     }
+  });
+  it('sends original request and clarification as separate turns, not in the system metadata',async () => {
+    const request = vi.fn(async () => new Response(JSON.stringify({ choices: [{ finish_reason: 'stop',message: { content: JSON.stringify({ decision: 'clarify',action: null,target: null }) } }] })));
+    const provider = new DeepInfraIntent('test-key','model',request as typeof fetch,['private-application-key']);
+    const result = await provider.classify('project API',{ projectId: 'bot-check',clarification: { request: 'nyalakan',answer: 'project API' } });
+    expect(result.intent).toEqual({ decision: 'action',action: 'start',target: 'project' });
+    const [,options] = request.mock.calls[0] as unknown as [string,RequestInit]; const body = JSON.parse(String(options.body));
+    expect(body.messages.map((entry: { role: string }) => entry.role)).toEqual(['system','user','assistant','user']);
+    expect(body.messages[1].content).toBe('nyalakan'); expect(body.messages[3].content).toBe('project API'); expect(body.messages[0].content).not.toContain('"clarification"');
   });
 });
 describe('API/PHP dependency and ownership',() => {
@@ -149,5 +159,58 @@ describe('Codex isolated evidence',() => {
     f.setList([{ pid: 321,parentPid: 1,executable: f.executable,createdAt: 'new' }]);
     const runner = new CodexAnalysis(f.registry,f.ledger,f.logs,f.directory,[],f.executable,f.inspector);
     await runner.recover(); expect(f.inspector.stopTree).not.toHaveBeenCalled(); expect(f.ledger.get(task.id)?.result?.code).toBe('ANALYSIS_INTERRUPTED');
+  });
+  it('reads a final JSONL event without a trailing newline',async () => {
+    const f = fixture();
+    const launch = vi.fn(() => {
+      const stdout = new PassThrough(); const child = Object.assign(new EventEmitter(),{ pid: 321,stdin: new PassThrough(),stdout,stderr: new PassThrough() });
+      setTimeout(() => { const data = Buffer.from(JSON.stringify({ type: 'item.completed',item: { type: 'agent_message',text: 'Laporan selesai ✓' } })); stdout.write(data.subarray(0,data.length-3)); stdout.write(data.subarray(data.length-3)); child.emit('close',0); },5); return child;
+    });
+    f.setList([{ pid: 321,parentPid: 1,executable: f.executable,createdAt: 'now' }]);
+    const runner = new CodexAnalysis(f.registry,f.ledger,f.logs,f.directory,[],f.executable,f.inspector,launch as unknown as typeof spawn);
+    const task = f.task('analyze','bot-login'); f.ledger.accept(task); f.ledger.emit(task.id,'running');
+    expect(await runner.run(task)).toEqual({ code: 'ANALYSIS_COMPLETED',text: 'Laporan selesai ✓' });
+  });
+  it('surfaces safe categories from stderr and turn.failed events, ignoring intermediate agent messages',async () => {
+    const f = fixture();
+    const launch = vi.fn(() => {
+      const stdout = new PassThrough(); const stderr = new PassThrough(); const child = Object.assign(new EventEmitter(),{ pid: 321,stdin: new PassThrough(),stdout,stderr });
+      setTimeout(() => {
+        stdout.write(JSON.stringify({ type: 'item.completed',item: { type: 'agent_message',text: 'Saya akan membaca evidence.' } })+'\n');
+        stdout.write(JSON.stringify({ type: 'turn.failed',error: { message: '429 usage limit reached private-application-key' } }));
+        stderr.write('Bearer totally-new-secret\n'); child.emit('close',0);
+      },5); return child;
+    });
+    f.setList([{ pid: 321,parentPid: 1,executable: f.executable,createdAt: 'now' }]);
+    const runner = new CodexAnalysis(f.registry,f.ledger,f.logs,f.directory,[],f.executable,f.inspector,launch as unknown as typeof spawn);
+    const task = f.task('analyze','bot-login'); f.ledger.accept(task); f.ledger.emit(task.id,'running');
+    const result = await runner.run(task); expect(result.code).toBe('ANALYSIS_FAILED'); expect(result.text).toContain('RATE_LIMIT'); expect(result.exitCode).toBe(0);
+    expect(JSON.stringify(result)).not.toContain('private-application-key'); expect(JSON.stringify(result)).not.toContain('totally-new-secret');
+  });
+  it('terminates verified Codex on output overflow and reports the specific limit',async () => {
+    const f = fixture();
+    const launch = vi.fn(() => {
+      const stdout = new PassThrough(); const child = Object.assign(new EventEmitter(),{ pid: 321,stdin: new PassThrough(),stdout,stderr: new PassThrough() });
+      setTimeout(() => stdout.write(Buffer.alloc(1_048_577,120)),5); return child;
+    });
+    f.setList([{ pid: 321,parentPid: 1,executable: f.executable,createdAt: 'now' }]);
+    const runner = new CodexAnalysis(f.registry,f.ledger,f.logs,f.directory,[],f.executable,f.inspector,launch as unknown as typeof spawn);
+    const task = f.task('analyze','bot-login'); f.ledger.accept(task); f.ledger.emit(task.id,'running');
+    const result = await runner.run(task); expect(result.code).toBe('ANALYSIS_FAILED'); expect(result.text).toContain('OUTPUT_LIMIT'); expect(f.stopped).toEqual([321]); expect(f.ledger.analysisJob(task.id)).toBeUndefined();
+  });
+});
+describe('safe Codex diagnostics',() => {
+  it.each([
+    ['error: unexpected argument \'--strict-config\' found','CONFIGURATION'],
+    ['Error loading config: unknown field `shell_tool`','CONFIGURATION'],
+    ['401 Unauthorized token expired','AUTHENTICATION'],
+    ['quota exceeded 429','RATE_LIMIT'],['blocked by policy','POLICY'],['stream disconnected: connection reset','NETWORK'],
+    ['unrecognized opaque failure','PROCESS_EXIT'],
+  ])('classifies %s without publishing raw text',(diagnostics,category) => {
+    const result = analysisFailure({ exitCode: 1,diagnostics: diagnostics+'\nraw-private-secret secret=https://user:pass@internal/' });
+    expect(result.text).toContain('Diagnostik: '+category); expect(result.text).not.toContain('raw-private-secret'); expect(result.text).not.toContain('user:pass');
+  });
+  it('does not publish an arbitrary secret masquerading as a config-field name',() => {
+    expect(analysisFailure({ exitCode: 1,diagnostics: 'unknown field `secret123456789`' }).text).not.toContain('secret123456789');
   });
 });

@@ -20,6 +20,7 @@
     "worker:resolve": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-worker.ts",
     "tasks:resolve": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-task.ts",
     "poc:usage": "pnpm --filter @remote/protocol build && node --import tsx scripts/usage-poc.ts",
+    "analysis:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/analysis-config-check.ts",
     "telegram:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/telegram-check.ts",
     "deepinfra:check": "node --import tsx scripts/deepinfra-check.ts",
     "setup:local": "node --experimental-strip-types scripts/setup-local.ts",
