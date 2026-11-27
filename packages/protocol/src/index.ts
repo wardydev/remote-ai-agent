@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { registrySnapshotSchema, scriptTaskSchema, taskEventPayloadSchema } from './tasks.js';
 export * from './tasks.js';
+export * from './redact.js';
 
 export const HEARTBEAT_MS = 15_000;
 export const OFFLINE_MS = 45_000;
@@ -82,6 +83,7 @@ export const controllerEventSchema = z.discriminatedUnion('type', [z.object({
 z.object({ ...envelope, type: z.literal('task.execute'), payload: scriptTaskSchema }).strict(),
 z.object({ ...envelope, type: z.literal('event.ack'), payload: z.object({ eventId: z.string().uuid() }).strict() }).strict(),
 z.object({ ...envelope, type: z.literal('task.reconcile'), payload: z.object({ taskIds: z.array(z.string().uuid()).max(50) }).strict() }).strict(),
+z.object({ ...envelope, type: z.literal('task.cancel'), payload: z.object({ taskId: z.string().uuid(),actorId: z.string().regex(/^[1-9]\d{0,19}$/) }).strict() }).strict(),
 ]);
 
 export function isOwnerPrivateChat(ownerId: number, userId: number | undefined, chatType: string | undefined): boolean {

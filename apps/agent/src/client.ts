@@ -20,7 +20,7 @@ export function startAgent(config: AgentConfig, options: {
 } = {}) {
   const logger = pino({ level: config.LOG_LEVEL });
   const tasks = config.SCRIPT_CONTROL_ENABLED === 'true'
-    ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN) : undefined;
+    ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE) : undefined;
   let stopped = false;
   let failures = 0;
   let socket: WebSocket | undefined;
@@ -70,10 +70,11 @@ export function startAgent(config: AgentConfig, options: {
         ws.close(1008, 'Invalid controller event'); return;
       }
       const event = parsed.data;
-      if (event.type === 'task.execute' || event.type === 'event.ack' || event.type === 'task.reconcile') {
+      if (event.type === 'task.execute' || event.type === 'event.ack' || event.type === 'task.reconcile' || event.type === 'task.cancel') {
         if (!registered || !tasks) { ws.close(1008,'Task control not enabled'); return; }
         try {
           if (event.type === 'task.execute') tasks.execute(event.payload);
+          else if (event.type === 'task.cancel') tasks.cancel(event.payload.taskId,event.payload.actorId);
           else if (event.type === 'event.ack') tasks.ack(event.payload.eventId);
           else void tasks.reconcile(event.payload.taskIds).catch(() => logger.warn('Reconciliation could not verify process state'));
         } catch { logger.warn('Task ledger operation failed; no action retried'); }

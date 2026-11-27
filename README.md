@@ -11,7 +11,7 @@ Controller lokal dan Agent Windows untuk kendali melalui Telegram. Implementasi 
 - Konfigurasi lokal, generator token, import credential opsional, pemeriksaan environment/MySQL tanpa perubahan database.
 - Worker dummy PHP/Node.js tanpa akses produksi serta contoh registry Windows.
 
-Durable task queue MySQL, ledger SQLite, supervisor script terdaftar, approval stop/restart, dan command worker tersedia di balik konfigurasi aktivasi. Ikuti [setup worker dummy dan recovery](docs/worker-tasks.md) sebelum mengaktifkan. Voice/DeepInfra inference dan adapter eksekusi coding Codex belum diimplementasikan. Presence koneksi tetap dipulihkan saat Agent register kembali.
+Durable task queue MySQL, ledger SQLite, supervisor script terdaftar, approval stop/restart, dan command worker tersedia di balik konfigurasi aktivasi. Integrasi intent DeepInfra, dependency API/PHP, dan investigasi Codex read-only tersedia pada [panduan integrasi AI](docs/ai-integration.md). Voice dan perubahan kode otomatis belum diimplementasikan. Presence koneksi tetap dipulihkan saat Agent register kembali.
 
 ## Setup lokal
 

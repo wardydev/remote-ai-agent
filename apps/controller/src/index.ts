@@ -6,6 +6,7 @@ import { createTelegramBot, telegramCommands } from './telegram.js';
 import { createDatabase, verifyDatabase } from './database.js';
 import { MySqlTaskStore } from './task-store.js';
 import { deliverTaskNotifications } from './task-telegram.js';
+import { DeepInfraIntent } from './intent.js';
 
 loadEnv({ path: process.env.ENV_FILE ?? fileURLToPath(new URL('../../../.env', import.meta.url)) });
 const parsed = controllerConfigSchema.safeParse(process.env);
@@ -19,9 +20,11 @@ const taskStore = database ? new MySqlTaskStore(database) : undefined;
 try { if (database) { await verifyDatabase(database); await taskStore!.recover(config.AGENT_ID,true); } }
 catch { console.error('Task database unavailable. Run db:migrate/db:verify from local terminal. No tasks executed.'); await database?.end(); process.exit(1); }
 const { app, registry, usage, tasks } = createController(config,taskStore);
+const secrets = Object.entries(process.env).filter(([key]) => /TOKEN|PASSWORD|SECRET|API_KEY/i.test(key)).map(([,value]) => value ?? '');
+const intent = config.DEEPINFRA_INTENT_ENABLED === 'true' ? new DeepInfraIntent(config.DEEPINFRA_API_KEY!,config.DEEPINFRA_INTENT_MODEL,fetch,secrets) : undefined;
 const bot = config.TELEGRAM_ENABLED === 'true'
   ? createTelegramBot(config.TELEGRAM_BOT_TOKEN!, Number(config.TELEGRAM_OWNER_ID), registry, usage,
-    { defaultAgentId: config.AGENT_ID, timezone: config.DISPLAY_TIMEZONE, tasks }) : undefined;
+    { defaultAgentId: config.AGENT_ID, timezone: config.DISPLAY_TIMEZONE, tasks,intent,defaultProjectId: config.DEFAULT_PROJECT_ID,model: config.DEEPINFRA_INTENT_MODEL,secrets }) : undefined;
 let notifying = false;
 const notificationTimer = setInterval(() => {
   if (!bot?.isRunning() || !tasks || notifying) return;

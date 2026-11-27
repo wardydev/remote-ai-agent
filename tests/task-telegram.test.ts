@@ -5,13 +5,14 @@ import { createTelegramBot } from '../apps/controller/src/telegram.js';
 import type { TaskService } from '../apps/controller/src/tasks.js';
 import type { TaskRecord } from '../apps/controller/src/task-store.js';
 import { deliverTaskNotifications } from '../apps/controller/src/task-telegram.js';
+import type { IntentProvider } from '../apps/controller/src/intent.js';
 
-function fixture() {
+function fixture(intent?: IntentProvider) {
   const task: TaskRecord = { id: randomUUID(),actorId: '123',agentId: 'rdp-01',status: 'awaiting_approval',sequence: 0,version: 1,
     expiresAt: Date.now()+120_000,approvalId: randomUUID(),payload: { action: 'stop',projectId: 'poc',scriptId: 'dummy',configRevision: 'a'.repeat(64),lines: 50 } };
   const service = { agentId: 'rdp-01',online: vi.fn(() => true),submit: vi.fn(async () => task),approve: vi.fn(async () => ({ ...task,status: 'queued' })),
-    store: { notifyTarget: vi.fn(async () => {}),list: vi.fn(async () => [task]),get: vi.fn(async () => task),scripts: vi.fn(async () => undefined) } };
-  const bot = createTelegramBot('123456:fake-token',123,new AgentRegistry(),{ read: vi.fn() },{ defaultAgentId: 'rdp-01',tasks: service as unknown as TaskService });
+    store: { notifyTarget: vi.fn(async () => {}),list: vi.fn(async () => [task]),get: vi.fn(async () => task),scripts: vi.fn(async () => ({ configRevision: 'a'.repeat(64),projects: [{ id: 'bot-check',name: 'Bot',analysisEnabled: true,scripts: [{ id: 'api',role: 'api',type: 'long-running' },{ id: 'bot-login',role: 'bot-login',type: 'long-running' }] }] })),cancel: vi.fn(async () => true),useProject: vi.fn(async () => {}) } };
+  const bot = createTelegramBot('123456:fake-token',123,new AgentRegistry(),{ read: vi.fn() },{ defaultAgentId: 'rdp-01',defaultProjectId: 'bot-check',intent,tasks: service as unknown as TaskService });
   bot.botInfo = { id: 999,is_bot: true,first_name: 'Test',username: 'test_bot',can_join_groups: false,can_read_all_group_messages: false,
     supports_inline_queries: false,supports_guest_queries: false,needs_inline_query_location: false,can_connect_to_business: false,has_main_web_app: false,
     has_topics_enabled: false,allows_users_to_create_topics: false,has_topic_sidebar: false,can_manage_bots: false,supports_join_request_queries: false };
@@ -63,5 +64,29 @@ describe('task Telegram commands with fake delivery', () => {
     await deliverTaskNotifications(f.bot,service as unknown as TaskService,456);
     expect(f.calls).toEqual([]);
     expect(notified).toHaveBeenCalledWith(f.task.id,f.task.version);
+  });
+  it('bypasses intent for direct Codex questions and scopes the task to the registered target',async () => {
+    const classify = vi.fn(); const f = fixture({ classify });
+    await f.bot.handleUpdate(f.message('/codex bot-check/bot-login kenapa timeout?'));
+    expect(classify).not.toHaveBeenCalled();
+    expect(f.service.submit).toHaveBeenCalledWith('123','analyze','bot-check','bot-login',50,500,'kenapa timeout?');
+  });
+  it('routes natural language to a registered API action and retains durable task delivery',async () => {
+    const classify = vi.fn(async () => ({ intent: { decision: 'action' as const,action: 'stop' as const,target: 'project' as const } }));
+    const f = fixture({ classify }); const update = f.message('matikan projek'); if (update.message) delete update.message.entities;
+    await f.bot.handleUpdate(update); await vi.waitFor(() => expect(f.service.submit).toHaveBeenCalled());
+    expect(f.service.submit).toHaveBeenCalledWith('123','stop','bot-check','api',50,500,undefined);
+    expect(f.calls.some(call => String(JSON.stringify(call.payload.reply_markup)).includes('ap:'))).toBe(true);
+  });
+  it('does not schedule an ambiguous intent or accept natural language from a different user',async () => {
+    const classify = vi.fn(async () => ({ intent: { decision: 'clarify' as const,action: null,target: null } }));
+    let f = fixture({ classify }); let update = f.message('nyalakan'); if (update.message) delete update.message.entities;
+    await f.bot.handleUpdate(update); await vi.waitFor(() => expect(f.calls.length).toBe(2)); expect(f.service.submit).not.toHaveBeenCalled();
+    classify.mockClear(); f = fixture({ classify }); update = f.message('matikan projek',456); if (update.message) delete update.message.entities;
+    await f.bot.handleUpdate(update); expect(classify).not.toHaveBeenCalled(); expect(f.service.submit).not.toHaveBeenCalled();
+  });
+  it('persists owner cancellation without creating a worker stop task',async () => {
+    const f = fixture(); await f.bot.handleUpdate(f.message(`/cancel ${f.task.id}`));
+    expect(f.service.store.cancel).toHaveBeenCalledWith(f.task.id,'123'); expect(f.service.submit).not.toHaveBeenCalled();
   });
 });

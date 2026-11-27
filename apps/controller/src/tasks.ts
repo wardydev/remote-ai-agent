@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { taskPayloadSchema, type RegistrySnapshot, type TaskEventPayload, type TaskPayload } from '@remote/protocol';
+import { stopPlan, taskPayloadSchema, type RegistrySnapshot, type TaskEventPayload, type TaskPayload } from '@remote/protocol';
 import type { AgentRegistry } from './agents.js';
 import type { TaskRecord, TaskStore } from './task-store.js';
 
 export function formatTask(task: TaskRecord): string {
   return [`Task ${task.id}`, `${task.agentId} / ${task.payload.projectId}/${task.payload.scriptId}`,
     `Action: ${task.payload.action}`, `Status: ${task.status}`, `Berlaku sampai: ${new Date(task.expiresAt).toISOString()}`,
+    ...(task.payload.plan ? [`Urutan stop: ${task.payload.plan.join(' → ')}`, ...(task.payload.action === 'restart' && task.payload.plan.length > 1 ? ['Start kembali: '+task.payload.scriptId+' saja.'] : [])] : []),
+    ...(task.cancelRequested && !['cancelled','completed','failed'].includes(task.status) ? ['Pembatalan diminta; menunggu verifikasi Agent.'] : []),
     ...(task.status === 'awaiting_approval' ? [`Revisi: ${task.payload.configRevision.slice(0,12)}`, 'Approval single-use; tidak mengeksekusi tanpa persetujuan.'] : []),
     ...(task.result ? [`Hasil: ${task.result.code}`, ...(task.result.processStatus ? [`Proses: ${task.result.processStatus}`] : []),
       ...(task.result.pid ? [`PID: ${task.result.pid}`] : []), ...(task.result.text ? [task.result.text] : [])] : []),
@@ -22,12 +24,16 @@ export class TaskService {
   online(): boolean { return !!this.agents.list().find(agent => agent.id === this.agentId && agent.online && agent.capabilities?.includes('script.control')); }
   async register(value: RegistrySnapshot): Promise<void> { await this.store.registry(this.agentId,value); }
   async heartbeat(): Promise<void> { if (!this.closed) await this.store.heartbeat(this.agentId); }
-  async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number): Promise<TaskRecord> {
+  async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number,prompt?: string): Promise<TaskRecord> {
     if (this.allowedActor && actorId !== this.allowedActor) throw new Error('UNAUTHORIZED');
     if (!this.online()) throw new Error('AGENT_OFFLINE');
     const registry = await this.store.scripts(this.agentId);
     if (!registry?.projects.some(project => project.id === projectId && project.scripts.some(script => script.id === scriptId))) throw new Error('UNKNOWN_SCRIPT');
-    const payload = taskPayloadSchema.parse({ action,projectId,scriptId,lines,configRevision: registry.configRevision });
+    const project = registry.projects.find(project => project.id === projectId)!;
+    if (action === 'analyze' && (!project.analysisEnabled || !prompt?.trim())) throw new Error('ANALYSIS_DISABLED');
+    const payload = taskPayloadSchema.parse({ action,projectId,scriptId,lines,configRevision: registry.configRevision,
+      ...(['stop','restart'].includes(action) ? { plan: stopPlan(registry,projectId,scriptId) } : {}),
+      ...(action === 'analyze' ? { prompt: prompt!.trim() } : {}) });
     return this.store.create(actorId,this.agentId,payload,`telegram:${actorId}:${updateId}`);
   }
   async approve(id: string, actor: string, accept: boolean): Promise<TaskRecord | undefined> {
@@ -43,6 +49,9 @@ export class TaskService {
     try {
       await this.store.recover(this.agentId);
       if (!this.online()) return;
+      for (const task of await this.store.cancellations?.(this.agentId,this.allowedActor) ?? []) {
+        this.send(this.agentId,this.message('task.cancel',{ taskId: task.id,actorId: task.actorId }));
+      }
       if (Date.now() - this.reconcileAt > 10_000) {
         this.reconcileAt = Date.now();
         const ids = await this.store.uncertain(this.agentId);

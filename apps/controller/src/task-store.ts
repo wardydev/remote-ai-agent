@@ -5,13 +5,13 @@ import { approvalSignature, canTransition, needsApproval, payloadHash, terminalS
 
 export interface TaskRecord {
   id: string; actorId: string; agentId: string; payload: TaskPayload; status: TaskStatus; expiresAt: number; version: number;
-  sequence: number; result?: TaskResult; approvalId?: string; notifyChatId?: string; notifyMessageId?: number;
+  sequence: number; result?: TaskResult; approvalId?: string; notifyChatId?: string; notifyMessageId?: number; cancelRequested?: boolean;
 }
 function decode<T>(value: unknown): T { return typeof value === 'string' ? JSON.parse(value) : value as T; }
 function record(row: RowDataPacket): TaskRecord {
   return { id: row.id, actorId: row.actor_id, agentId: row.agent_id, payload: decode(row.payload_json), status: row.status,
     expiresAt: Number(row.expires_at), sequence: Number(row.sequence), result: row.result_json ? decode(row.result_json) : undefined,
-    version: Number(row.notification_version), approvalId: row.approval_id ?? undefined, notifyChatId: row.notify_chat_id ?? undefined,
+    version: Number(row.notification_version), cancelRequested: !!row.cancel_requested,approvalId: row.approval_id ?? undefined, notifyChatId: row.notify_chat_id ?? undefined,
     notifyMessageId: row.notify_message_id ? Number(row.notify_message_id) : undefined };
 }
 export interface TaskStore {
@@ -29,6 +29,12 @@ export interface TaskStore {
   notifyTarget(id: string, actorId: string, chatId: string, messageId: number): Promise<void>;
   notifications(): Promise<TaskRecord[]>;
   notified(id: string, sequence: number): Promise<void>;
+  activeProject?(actorId: string,agentId: string): Promise<string | undefined>;
+  useProject?(actorId: string,agentId: string,projectId: string): Promise<void>;
+  taskByMessage?(actorId: string,chatId: string,messageId: number): Promise<TaskRecord | undefined>;
+  cancel?(id: string,actorId: string): Promise<boolean>;
+  cancellations?(agentId: string,actorId?: string): Promise<Array<{ id: string; actorId: string }>>;
+  recordAiUsage?(actorId: string,model: string,outcome: string,usage?: { promptTokens?: number; completionTokens?: number; estimatedCost?: number }): Promise<void>;
 }
 export class MySqlTaskStore implements TaskStore {
   constructor(readonly pool: Pool) {}
@@ -112,7 +118,7 @@ export class MySqlTaskStore implements TaskStore {
     return this.transaction(async c => {
       await c.execute('SELECT id FROM raa_agents WHERE id=? FOR UPDATE', [agentId]);
       const [rows] = await c.execute<RowDataPacket[]>(`SELECT t.* FROM raa_tasks t WHERE t.agent_id=? AND t.status='queued' AND t.expires_at>? AND (? IS NULL OR t.actor_id=?)
-        AND (t.action IN ('logs','status') OR NOT EXISTS (SELECT 1 FROM raa_tasks b WHERE b.agent_id=t.agent_id AND b.project_id=t.project_id AND b.script_id=t.script_id AND b.action IN ('start','stop','restart') AND b.status IN ('dispatched','accepted','running','unknown')))
+        AND t.cancel_requested=FALSE AND (t.action IN ('logs','status','analyze') OR NOT EXISTS (SELECT 1 FROM raa_tasks b WHERE b.agent_id=t.agent_id AND b.project_id=t.project_id AND b.action IN ('start','stop','restart') AND b.status IN ('dispatched','accepted','running','unknown')))
         ORDER BY t.created_at,t.id LIMIT 1 FOR UPDATE SKIP LOCKED`, [agentId,Date.now(),actorId ?? null,actorId ?? null]);
       if (!rows[0]) return;
       const row = record(rows[0]);
@@ -175,6 +181,36 @@ export class MySqlTaskStore implements TaskStore {
   }
   async notified(id: string, version: number): Promise<void> {
     await this.pool.execute('UPDATE raa_tasks SET notified_version=GREATEST(notified_version,?) WHERE id=?', [version,id]);
+  }
+  async activeProject(actorId: string,agentId: string): Promise<string | undefined> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT project_id FROM raa_conversations WHERE actor_id=? AND agent_id=?',[actorId,agentId]);
+    return rows[0]?.project_id;
+  }
+  async useProject(actorId: string,agentId: string,projectId: string): Promise<void> {
+    const registry = await this.scripts(agentId);
+    if (!registry?.projects.some(project => project.id === projectId)) throw new Error('UNKNOWN_PROJECT');
+    await this.pool.execute('INSERT INTO raa_conversations VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE project_id=VALUES(project_id),updated_at=VALUES(updated_at)',[actorId,agentId,projectId,Date.now()]);
+  }
+  async taskByMessage(actorId: string,chatId: string,messageId: number): Promise<TaskRecord | undefined> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_tasks WHERE actor_id=? AND notify_chat_id=? AND notify_message_id=? LIMIT 1',[actorId,chatId,messageId]);
+    return rows[0] ? record(rows[0]) : undefined;
+  }
+  async cancel(id: string,actorId: string): Promise<boolean> {
+    return this.transaction(async c => {
+      const [rows] = await c.execute<RowDataPacket[]>('SELECT * FROM raa_tasks WHERE id=? AND actor_id=? FOR UPDATE',[id,actorId]);
+      if (!rows[0] || rows[0].action !== 'analyze' || terminalStatuses.includes(rows[0].status)) return false;
+      const queued = rows[0].status === 'queued';
+      await c.execute('UPDATE raa_tasks SET cancel_requested=TRUE,status=?,updated_at=?,notification_version=notification_version+1 WHERE id=?',[queued ? 'cancelled' : rows[0].status,Date.now(),id]);
+      await this.audit(c,actorId,id,'analysis.cancel',queued ? 'cancelled' : 'requested'); return true;
+    });
+  }
+  async cancellations(agentId: string,actorId?: string): Promise<Array<{ id: string; actorId: string }>> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>("SELECT id,actor_id FROM raa_tasks WHERE agent_id=? AND cancel_requested=TRUE AND status IN ('dispatched','accepted','running','unknown') AND (? IS NULL OR actor_id=?) LIMIT 20",[agentId,actorId ?? null,actorId ?? null]);
+    return rows.map(row => ({ id: row.id,actorId: row.actor_id }));
+  }
+  async recordAiUsage(actorId: string,model: string,outcome: string,usage: { promptTokens?: number; completionTokens?: number; estimatedCost?: number } = {}): Promise<void> {
+    const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+    await this.pool.execute('INSERT INTO raa_ai_usage VALUES(?,?,?,?,?,?,?,?,?)',[randomUUID(),actorId,'deepinfra',model,count(usage.promptTokens),count(usage.completionTokens),count(usage.estimatedCost),outcome,Date.now()]);
   }
   // Explicit local operator correction, never callable over Telegram/WSS.
   async resolveUnknown(id: string): Promise<void> {

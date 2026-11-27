@@ -2,6 +2,14 @@ import { InlineKeyboard, type Bot, type Context } from 'grammy';
 import { resourceId } from '@remote/protocol';
 import type { TaskService } from './tasks.js';
 import { formatTask } from './tasks.js';
+import type { TaskRecord } from './task-store.js';
+
+export async function replyTask(ctx: Context,task: TaskRecord,tasks: TaskService): Promise<void> {
+  const keyboard = task.status === 'awaiting_approval' && task.approvalId
+    ? new InlineKeyboard().text('Approve',`ap:${task.approvalId}:yes`).text('Reject',`ap:${task.approvalId}:no`) : undefined;
+  const message = await ctx.reply(formatTask(task),{ reply_markup: keyboard });
+  await tasks.store.notifyTarget(task.id,String(ctx.from!.id),String(ctx.chat!.id),message.message_id);
+}
 
 export function installTaskCommands(bot: Bot, tasks?: TaskService): void {
   bot.command('tasks', async ctx => {
@@ -38,10 +46,7 @@ export function installTaskCommands(bot: Bot, tasks?: TaskService): void {
     try {
       const actor = String(ctx.from!.id);
       const task = await tasks.submit(actor,action,target[0]!,target[1]!,lines,ctx.update.update_id);
-      const keyboard = task.status === 'awaiting_approval' && task.approvalId
-        ? new InlineKeyboard().text('Approve',`ap:${task.approvalId}:yes`).text('Reject',`ap:${task.approvalId}:no`) : undefined;
-      const message = await ctx.reply(formatTask(task), { reply_markup: keyboard });
-      await tasks.store.notifyTarget(task.id,actor,String(ctx.chat!.id),message.message_id);
+      await replyTask(ctx,task,tasks);
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
       await ctx.reply(code === 'AGENT_OFFLINE' ? 'Agent offline atau script control belum aktif. Tidak ada task baru dijadwalkan.'

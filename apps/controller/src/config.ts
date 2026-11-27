@@ -10,12 +10,17 @@ export const controllerConfigSchema = z.object({
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   TELEGRAM_OWNER_ID: z.string().optional(),
   TASKS_ENABLED: z.enum(['true','false']).default('false'),
+  DEEPINFRA_INTENT_ENABLED: z.enum(['true','false']).default('false'),
+  DEEPINFRA_API_KEY: z.string().optional(),
+  DEEPINFRA_INTENT_MODEL: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.:-]{1,160}$/).default('Qwen/Qwen3.6-35B-A3B'),
+  DEFAULT_PROJECT_ID: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/).optional(),
   DISPLAY_TIMEZONE: z.string().default('Asia/Makassar').refine(value => {
     try { new Intl.DateTimeFormat('id-ID', { timeZone: value }); return true; }
     catch { return false; }
   }, 'Valid IANA timezone required'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 }).superRefine((config, ctx) => {
+  if (config.DEEPINFRA_INTENT_ENABLED === 'true' && (!config.DEEPINFRA_API_KEY || config.TASKS_ENABLED !== 'true')) ctx.addIssue({ code: 'custom',path: ['DEEPINFRA_INTENT_ENABLED'],message: 'Task persistence and API key required' });
   if (config.TELEGRAM_ENABLED === 'true') {
     if (!config.TELEGRAM_BOT_TOKEN || !/^\d+:[\w-]+$/.test(config.TELEGRAM_BOT_TOKEN)) {
       ctx.addIssue({ code: 'custom', path: ['TELEGRAM_BOT_TOKEN'], message: 'Valid bot token required' });

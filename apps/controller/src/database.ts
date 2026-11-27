@@ -25,17 +25,25 @@ export async function migrateDatabase(pool: Pool): Promise<void> {
       version INT PRIMARY KEY, checksum CHAR(64) NOT NULL, applied_at BIGINT NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
     // The same relative depth works from src/ and compiled dist/.
-    const sql = await readFile(new URL('../../../migrations/0001_tasks.sql', import.meta.url), 'utf8');
-    const checksum = createHash('sha256').update(sql).digest('hex');
-    const [applied] = await connection.execute<RowDataPacket[]>('SELECT checksum FROM raa_schema_migrations WHERE version=1');
-    if (applied.length) {
-      if (applied[0]!.checksum !== checksum) throw new Error('Migration checksum mismatch');
-      return;
+    for (const [version,filename] of [[1,'0001_tasks.sql'],[2,'0002_ai_integration.sql']] as const) {
+      const sql = await readFile(new URL('../../../migrations/'+filename, import.meta.url), 'utf8');
+      const checksum = createHash('sha256').update(sql).digest('hex');
+      const [applied] = await connection.execute<RowDataPacket[]>('SELECT checksum FROM raa_schema_migrations WHERE version=?',[version]);
+      if (applied.length) {
+        if (applied[0]!.checksum !== checksum) throw new Error('Migration checksum mismatch');
+        continue;
+      }
+      // MySQL DDL commits implicitly. Individual CREATEs are re-runnable; record
+      // the migration only when every statement has succeeded. Never drop data.
+      for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) {
+        if (statement.startsWith('ALTER TABLE raa_tasks ADD COLUMN cancel_requested')) {
+          const [columns] = await connection.query<RowDataPacket[]>("SHOW COLUMNS FROM raa_tasks LIKE 'cancel_requested'");
+          if (columns.length) continue;
+        }
+        await connection.query(statement);
+      }
+      await connection.execute('INSERT INTO raa_schema_migrations VALUES(?,?,?)', [version,checksum, Date.now()]);
     }
-    // MySQL DDL commits implicitly. Individual CREATEs are re-runnable; record
-    // the migration only when every statement has succeeded. Never drop data.
-    for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) await connection.query(statement);
-    await connection.execute('INSERT INTO raa_schema_migrations VALUES(1,?,?)', [checksum, Date.now()]);
   } finally {
     if (locked) await connection.query("SELECT RELEASE_LOCK('remote_ai_agent:migrations')").catch(() => {});
     connection.release();
@@ -43,8 +51,9 @@ export async function migrateDatabase(pool: Pool): Promise<void> {
 }
 export async function verifyDatabase(pool: Pool): Promise<void> {
   const [rows] = await pool.query<RowDataPacket[]>('SELECT MAX(version) AS version FROM raa_schema_migrations');
-  if (Number(rows[0]?.version) !== 1) throw new Error('Migration version mismatch');
-  for (const table of ['raa_agents','raa_projects','raa_scripts','raa_tasks','raa_task_events','raa_approvals','raa_audit_logs']) {
+  if (Number(rows[0]?.version) !== 2) throw new Error('Migration version mismatch');
+  await pool.query('SELECT cancel_requested FROM raa_tasks LIMIT 0');
+  for (const table of ['raa_agents','raa_projects','raa_scripts','raa_tasks','raa_task_events','raa_approvals','raa_audit_logs','raa_conversations','raa_ai_usage']) {
     await pool.query(`SELECT 1 FROM ${table} LIMIT 0`);
   }
 }

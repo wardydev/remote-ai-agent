@@ -5,6 +5,8 @@ import type { UsageService } from './usage.js';
 import { formatTime, formatUsage } from './usage-format.js';
 import { installTaskCommands } from './task-telegram.js';
 import type { TaskService } from './tasks.js';
+import type { IntentProvider } from './intent.js';
+import { installAiCommands } from './ai-telegram.js';
 
 export const telegramCommands = [
   { command: 'help', description: 'Panduan command' },
@@ -17,11 +19,13 @@ export const telegramCommands = [
   { command: 'stop', description: 'Stop script dengan approval' },
   { command: 'restart', description: 'Restart script dengan approval' },
   { command: 'logs', description: 'Log script yang disanitasi' },
+  { command: 'projects',description: 'Project terdaftar' },{ command: 'use',description: 'Pilih project aktif' },
+  { command: 'codex',description: 'Investigasi kode/log read-only' },{ command: 'cancel',description: 'Batalkan investigasi Codex' },
 ];
 
 export function createTelegramBot(token: string, ownerId: number, registry: AgentRegistry,
   usage: Pick<UsageService, 'read'>,
-  options: { defaultAgentId: string; timezone?: string; tasks?: TaskService },
+  options: { defaultAgentId: string; timezone?: string; tasks?: TaskService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[] },
 ) {
   const bot = new Bot(token);
   const recentUpdates = new Set<number>();
@@ -39,7 +43,7 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
     await next();
   });
   bot.command(['start', 'help'], ctx => ctx.reply(
-    'Remote AI Agent\n/agents — koneksi Agent\n/status — status Windows terakhir\n/usage [agent-id] — sisa limit akun Codex\n/tasks [task-id] — histori\n/scripts [project/script] — registry/status\n/run project/script\n/stop project/script — approval\n/restart project/script — approval\n/logs project/script [1-100]\nScript control memerlukan persistence dan registry Agent aktif. Voice dan coding belum diaktifkan.',
+    'Remote AI Agent\n/agents /status /usage\n/projects /use <project>\n/tasks [task-id]\n/scripts [project/script]\n/run project/script\n/stop project/script — approval\n/restart project/script — approval\n/logs project/script [1-100]\n/codex [project/script] <pertanyaan> atau @codex <pertanyaan>\n/cancel <task-id> — investigasi\nInstruksi bahasa alami tersedia jika intent AI aktif. API stop/restart menyertakan dependants pada approval. Voice dan edit kode belum aktif.',
   ));
   bot.command('agents', ctx => {
     const agents = registry.list();
@@ -69,6 +73,7 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
       .catch(() => console.error('Usage notification failed; raw error omitted.'));
   });
   installTaskCommands(bot,options.tasks);
+  installAiCommands(bot,options);
   bot.on('message', ctx => ctx.reply('Gunakan /help untuk melihat command yang tersedia.'));
   // Never log the raw Telegram error: it may contain a token-bearing URL.
   bot.catch(() => console.error('Telegram request failed; credential and raw payload omitted.'));

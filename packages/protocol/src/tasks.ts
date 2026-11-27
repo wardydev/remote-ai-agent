@@ -5,10 +5,12 @@ export const resourceId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
 export const taskStatusSchema = z.enum(['awaiting_approval', 'queued', 'dispatched', 'accepted', 'running', 'completed', 'failed', 'cancelled', 'expired', 'unknown']);
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export const terminalStatuses: TaskStatus[] = ['completed', 'failed', 'cancelled', 'expired'];
-export const taskActionSchema = z.enum(['start', 'stop', 'restart', 'status', 'logs']);
+export const taskActionSchema = z.enum(['start', 'stop', 'restart', 'status', 'logs', 'analyze']);
 export const taskPayloadSchema = z.object({
   action: taskActionSchema, projectId: resourceId, scriptId: resourceId,
   configRevision: z.string().regex(/^[a-f0-9]{64}$/), lines: z.number().int().min(1).max(100).default(50),
+  plan: z.array(resourceId).min(1).max(16).optional(),
+  prompt: z.string().min(1).max(2000).optional(),
 }).strict();
 export type TaskPayload = z.infer<typeof taskPayloadSchema>;
 export const approvalProofSchema = z.object({
@@ -20,12 +22,13 @@ export const scriptTaskSchema = z.object({
 }).strict();
 export type ScriptTask = z.infer<typeof scriptTaskSchema>;
 export const taskResultSchema = z.object({
-  code: z.enum(['STARTED', 'ALREADY_RUNNING', 'STOPPED', 'NOT_RUNNING', 'EXITED', 'SCRIPT_FAILED', 'POLICY_DENIED', 'CONFIG_CHANGED', 'EXPIRED', 'PROCESS_UNKNOWN', 'EXECUTION_FAILED', 'LOGS', 'STATUS', 'BUSY', 'START_UNCERTAIN']),
+  code: z.enum(['STARTED', 'ALREADY_RUNNING', 'STOPPED', 'NOT_RUNNING', 'EXITED', 'SCRIPT_FAILED', 'POLICY_DENIED', 'CONFIG_CHANGED', 'EXPIRED', 'PROCESS_UNKNOWN', 'EXECUTION_FAILED', 'LOGS', 'STATUS', 'BUSY', 'START_UNCERTAIN',
+    'PORT_IN_USE','API_NOT_READY','DEPENDENCY_NOT_READY','TAKEOVER_REQUIRED','ANALYSIS_PROGRESS','ANALYSIS_COMPLETED','ANALYSIS_FAILED','ANALYSIS_TIMEOUT','ANALYSIS_INTERRUPTED','ANALYSIS_CANCELLED','CANCEL_REQUESTED']),
   text: z.string().max(4096).optional(), pid: z.number().int().positive().optional(),
   exitCode: z.number().int().nullable().optional(), processStatus: z.enum(['running', 'stopped', 'unknown']).optional(),
 }).strict();
 export type TaskResult = z.infer<typeof taskResultSchema>;
-export const executionStatusSchema = z.enum(['accepted', 'running', 'completed', 'failed', 'unknown']);
+export const executionStatusSchema = z.enum(['accepted', 'running', 'completed', 'failed', 'unknown', 'cancelled']);
 export const taskEventPayloadSchema = z.object({
   taskId: z.string().uuid(), eventId: z.string().uuid(), sequence: z.number().int().positive(),
   status: executionStatusSchema, result: taskResultSchema.optional(),
@@ -35,14 +38,32 @@ export type TaskEventPayload = z.infer<typeof taskEventPayloadSchema>;
 export const registrySnapshotSchema = z.object({
   configRevision: z.string().regex(/^[a-f0-9]{64}$/),
   projects: z.array(z.object({ id: resourceId, name: z.string().min(1).max(80),
-    scripts: z.array(z.object({ id: resourceId, type: z.literal('long-running') }).strict()).max(16),
+    analysisEnabled: z.boolean().optional(), takeoverConfirmed: z.boolean().optional(),
+    scripts: z.array(z.object({ id: resourceId, type: z.literal('long-running'),
+      role: z.enum(['api','bot-login','worker']).optional(), dependsOn: z.array(resourceId).max(16).optional(),
+    }).strict()).max(16),
   }).strict()).max(8),
 }).strict();
 export type RegistrySnapshot = z.infer<typeof registrySnapshotSchema>;
 export function mutating(action: TaskPayload['action']): boolean { return ['start', 'stop', 'restart'].includes(action); }
 export function needsApproval(action: TaskPayload['action']): boolean { return action === 'stop' || action === 'restart'; }
 export function payloadHash(payload: TaskPayload): string {
-  return createHash('sha256').update(JSON.stringify([payload.action, payload.projectId, payload.scriptId, payload.configRevision, payload.lines])).digest('hex');
+  const values: unknown[] = [payload.action, payload.projectId, payload.scriptId, payload.configRevision, payload.lines];
+  if (payload.plan || payload.prompt) values.push(payload.plan ?? null,payload.prompt ?? null);
+  return createHash('sha256').update(JSON.stringify(values)).digest('hex');
+}
+export function stopPlan(registry: RegistrySnapshot, projectId: string, scriptId: string): string[] {
+  const project = registry.projects.find(value => value.id === projectId);
+  if (!project?.scripts.some(script => script.id === scriptId)) throw new Error('Unknown target');
+  const result: string[] = []; const visited = new Set<string>(); const visiting = new Set<string>();
+  function visit(id: string) {
+    if (visiting.has(id)) throw new Error('Dependency cycle');
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const candidate of project!.scripts) if (candidate.dependsOn?.includes(id)) visit(candidate.id);
+    visiting.delete(id); visited.add(id); result.push(id);
+  }
+  visit(scriptId); return result;
 }
 export function approvalSignature(task: ScriptTask, secret: string): string {
   return createHmac('sha256', secret).update(JSON.stringify(['approval:v1', task.id, task.actorId, task.expiresAt,
@@ -57,11 +78,12 @@ export function validApproval(task: ScriptTask, secret: string, now = Date.now()
 export function canTransition(from: TaskStatus, to: TaskStatus): boolean {
   if (terminalStatuses.includes(from)) return false;
   if (to === 'unknown') return ['dispatched', 'accepted', 'running', 'unknown'].includes(from);
-  if (from === 'unknown') return ['running', 'completed', 'failed'].includes(to);
+  if (from === 'unknown') return ['running', 'completed', 'failed', 'cancelled'].includes(to);
+  if (from === to && ['accepted','running'].includes(from)) return true;
   const transitions: Partial<Record<TaskStatus, TaskStatus[]>> = {
     awaiting_approval: ['queued', 'cancelled', 'expired'], queued: ['dispatched', 'expired', 'failed'],
-    dispatched: ['accepted', 'running', 'completed', 'failed'], accepted: ['running', 'completed', 'failed'],
-    running: ['completed', 'failed'],
+    dispatched: ['accepted', 'running', 'completed', 'failed', 'cancelled'], accepted: ['running', 'completed', 'failed', 'cancelled'],
+    running: ['completed', 'failed', 'cancelled'],
   };
   return transitions[from]?.includes(to) ?? false;
 }

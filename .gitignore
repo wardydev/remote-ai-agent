@@ -10,6 +10,7 @@ credential.md
 *.log.*
 data/
 config/projects.local.json
+config/projects.local.json.*
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

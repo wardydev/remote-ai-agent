@@ -7,6 +7,7 @@ const execute = promisify(execFile);
 export interface ProcessInspector {
   list(): Promise<ProcessIdentity[]>;
   stopTree(root: ProcessIdentity, children: ProcessIdentity[]): Promise<void>;
+  listeningPids?(port: number): Promise<number[]>;
 }
 export function sameProcess(a: ProcessIdentity, b: ProcessIdentity): boolean {
   const filename = (value: string) => process.platform === 'win32' ? path.normalize(value).toLowerCase() : value;
@@ -25,6 +26,21 @@ export function descendants(root: ProcessIdentity, list: ProcessIdentity[]): Pro
 // interpolated into PowerShell. Process names/command lines are never logged.
 const windowsSnapshot = "$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -gt 0 -and $_.CreationDate -and $_.ExecutablePath } | ForEach-Object { [PSCustomObject]@{pid=[int]$_.ProcessId; parentPid=[int]$_.ParentProcessId; createdAt=$_.CreationDate.ToUniversalTime().ToString('o'); executable=$_.ExecutablePath} }) | ConvertTo-Json -Compress";
 export class NativeProcessInspector implements ProcessInspector {
+  async listeningPids(port: number): Promise<number[]> {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
+    if (process.platform === 'win32') {
+      const shell = path.join(process.env.SystemRoot ?? 'C:/Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+      const command = `$ErrorActionPreference='Stop'; @(Get-NetTCPConnection -ErrorAction Stop | Where-Object { $_.State -eq 'Listen' -and $_.LocalPort -eq ${port} } | Select-Object -ExpandProperty OwningProcess -Unique) | ConvertTo-Json -Compress`;
+      const { stdout } = await execute(shell,['-NoProfile','-NonInteractive','-Command',command],{ timeout: 10_000,maxBuffer: 16_384,windowsHide: true });
+      if (!stdout.trim()) return [];
+      const value: unknown = JSON.parse(stdout.replace(/^\uFEFF/,''));
+      return (Array.isArray(value) ? value : [value]).filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0);
+    }
+    try {
+      const { stdout } = await execute('lsof',['-nP',`-iTCP:${port}`,'-sTCP:LISTEN','-Fp'],{ timeout: 5000,maxBuffer: 16_384 });
+      return [...new Set(stdout.split('\n').filter(line => /^p\d+$/.test(line)).map(line => Number(line.slice(1))))];
+    } catch (error) { if ((error as { code?: unknown }).code === 1) return []; throw error; }
+  }
   async list(): Promise<ProcessIdentity[]> {
     if (process.platform === 'win32') {
       const shell = path.join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');

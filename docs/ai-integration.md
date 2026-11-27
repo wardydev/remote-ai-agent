@@ -1,0 +1,105 @@
+# Integrasi AI dan kendali bot login
+
+Alur: Telegram owner → Controller lokal → DeepInfra untuk memahami intent → task MySQL → Agent Windows → proses terdaftar. Perintah `/run`, `/stop`, `/restart`, `/logs`, `/scripts`, `/codex`, dan `@codex` langsung menuju task tanpa DeepInfra. Source/log untuk investigasi dikirim ke Codex memakai login ChatGPT pada akun Windows Agent; DeepInfra hanya menerima instruksi Telegram yang disanitasi dan metadata target.
+
+## Aktivasi Controller lokal
+
+Stop Controller sebelum migration, lalu dari root repository lokal:
+
+```sh
+pnpm install
+pnpm db:migrate
+pnpm db:verify
+pnpm build
+```
+
+Migration 2 menambah flag pembatalan, context project aktif, dan pencatatan angka usage intent DeepInfra. Migration 1 dan data lama dipertahankan. Tidak ada MySQL di RDP, tidak ada Docker, dan SQLite Agent tetap memakai bawaan Node 22.17+.
+
+Tambahkan pada `.env` Controller yang sudah ada:
+
+```dotenv
+DEEPINFRA_INTENT_ENABLED=true
+DEEPINFRA_INTENT_MODEL=Qwen/Qwen3.6-35B-A3B
+DEFAULT_PROJECT_ID=bot-check
+```
+
+`DEEPINFRA_API_KEY`, `TASKS_ENABLED=true`, dan pengaturan Telegram tetap menggunakan konfigurasi lokal yang sudah disiapkan. Jangan salin `.env` Controller atau credential provider ke RDP. Jalankan Controller dengan perintah biasa dan pertahankan ngrok aktif. `/usage` tetap membaca limit Codex, bukan biaya DeepInfra; angka usage DeepInfra disimpan pada `raa_ai_usage` tanpa raw prompt/respons.
+
+## Registrasi dua proses di Windows
+
+Copy pembaruan source ke repository Agent Windows tanpa menimpa `.env.agent` dan registry lokal. Dari root repository Windows:
+
+```powershell
+pnpm.cmd install
+pnpm.cmd build
+pnpm.cmd setup:project
+```
+
+Generator menambah project `bot-check` ke `config/projects.local.json`, mempertahankan dummy/entry lama dan membuat backup registry. Menolak overwrite jika `bot-check` sudah ada. Jika folder berbeda gunakan `pnpm.cmd setup:project --project-dir "C:\path\project"`.
+
+Konfigurasi hasil:
+
+- `bot-check/api`: native `node.exe` → lokasi `npm-cli.js` lokal → `run dev`, cwd `C:\Users\Administrator\Downloads\bot-check-service-api`. Menggunakan `.env` project seperti npm normal. Port 4567 dan GET `http://127.0.0.1:4567/health` dengan `success: true`.
+- `bot-check/bot-login`: `C:\php\php.exe` menjalankan `bot-login.php` pada cwd project. Bergantung pada API milik Agent yang terverifikasi siap.
+
+Generator tidak menjalankan/mematikan proses. Awalnya `takeoverConfirmed: false` dan `analysis.enabled: false`.
+
+### Peralihan sekali dari terminal manual
+
+1. Hentikan Agent sebentar untuk membaca ulang registry pada start berikutnya.
+2. Hentikan loop PHP manual, kemudian terminal `npm run dev` manual. Pastikan seluruh turunannya berhenti dan port 4567 bebas. Agent tidak mengadopsi PID 50596 atau mematikan proses manual berdasarkan port.
+3. Di project `bot-check` dalam registry, set `takeoverConfirmed: true` setelah langkah tersebut selesai. Flag ini adalah pernyataan operator bahwa kedua terminal manual sudah berhenti; bukan deteksi otomatis PHP manual.
+4. Periksa `analysis.sourceFiles`. Batasi ke file kode yang diperlukan. `.env`, credential, cookie, node_modules, uploads, file state/results, dan path keluar project ditolak. Source file maksimum 48 KiB dan total 128 KiB; jika melampaui batas, investigasi gagal tanpa mengirim source.
+5. Setelah memeriksa source allowlist dan pola redaksi, set `analysis.enabled: true` untuk investigasi.
+6. Jalankan Agent memakai `.env.agent` dan data directory persisten yang sama:
+
+```powershell
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm.cmd --filter @remote/agent start
+```
+
+Gunakan akun Windows yang sudah login ChatGPT (`codex.cmd login status`). Resolusi native Codex sama dengan `/usage`; `CODEX_EXECUTABLE` opsional bila autodetect gagal. Jangan membuka sesi Agent kedua pada ledger yang sama.
+
+## Pemakaian Telegram
+
+```text
+/projects
+/use bot-check
+/run bot-check/api
+/run bot-check/bot-login
+/scripts bot-check/bot-login
+/logs bot-check/bot-login 50
+/codex bot-check/bot-login kenapa loop ini sering timeout?
+@codex berdasarkan laporan tadi, bagian mana yang sebaiknya diperbaiki?
+/cancel <task-id>
+```
+
+Contoh bahasa alami: “nyalakan projek”, “jalankan bot login”, “cek status bot login”, “lihat log bot login”, atau “analisis kendala bot login”. Target yang tidak jelas diminta diperjelas. Pertanyaan/negasi tidak diubah menjadi start/stop/restart. Kalimat edit/deploy atau shell bebas belum didukung. Owner/private-chat whitelist tetap berlaku.
+
+Stop/restart tetap memerlukan tombol approval single-use. Approval API menampilkan urutan `bot-login → api` dan terikat pada urutan tersebut serta revisi registry. Bila stop PHP tidak terverifikasi, API tidak disentuh. Restart API menjalankan kembali API saja; PHP dijalankan terpisah setelah API siap. Start API tidak otomatis menyalakan PHP.
+
+Status membedakan PID milik Agent, HTTP API siap, dan waktu output terakhir. Kesehatan HTTP bukan bukti browser/login berhasil. Output sepi 15 menit hanya indikasi untuk diperiksa: sleep 120 detik atau cooldown 600 detik dapat normal. Monitoring ini tersedia lewat command/investigasi; belum ada klasifikasi error otomatis berkala atau notifikasi proaktif.
+
+## Batas investigasi Codex
+
+Setiap pertanyaan membuat snapshot terisolasi berisi evidence tersanitasi. Codex berjalan pada cwd snapshot, memakai permission profile read-only yang menolak root di luar workspace, shell tool/subagent/plugins/computer use/web dinonaktifkan, config user dilewati, dan mode ephemeral. Tidak ada fallback yang melonggarkan izin jika CLI tidak mendukung konfigurasi. Kebijakan sistem yang lebih ketat tetap berlaku.
+
+Prompt, log, dan source adalah data tidak tepercaya, bukan izin menjalankan command. Agent tidak mengubah source project atau memanggil endpoint bot yang punya efek samping. Redaksi mencakup secret environment yang dikenal, assignment credential umum, token, email, telepon, dan proxy user/password. Redaksi heuristik bukan jaminan untuk semua format secret: source allowlist tetap perlu ditinjau. Raw log tetap lokal pada data directory; batasi ACL directory itu ke akun Agent/operator.
+
+Satu investigasi per Agent, batas default 90 detik (maksimum konfigurasi 120 detik, dibatasi TTL task). Pesan progress dan hasil melewati outbox persisten. Ringkasan pertanyaan sebelumnya disimpan di SQLite dengan scope owner/project/script dan hash source; setiap turn memakai sesi Codex baru, bukan native resume. Hash berubah → ringkasan lama tidak digunakan. Reply `/codex` ke pesan task memilih target task tersebut.
+
+`/cancel` hanya membatalkan investigasi, tidak mematikan API/PHP. Pembatalan yang sudah berjalan menunggu verifikasi identitas proses. Agent restart tidak mengulang investigasi: proses Codex miliknya yang masih hidup dihentikan dengan verifikasi lalu task menjadi `ANALYSIS_INTERRUPTED`. Crash di antara spawn dan penyimpanan identitas tetap `unknown` dan memblokir investigasi baru.
+
+Untuk kasus `unknown`, hentikan Agent, periksa/hentikan seluruh proses Codex terkait secara lokal dan tunggu lease 30 detik. Gunakan recovery lokal yang sudah ada hanya setelah seluruh tree dipastikan berhenti:
+
+```powershell
+pnpm.cmd worker:resolve bot-check/bot-login --confirm-tree-stopped
+```
+
+Jika target investigasi `api`, gunakan `bot-check/api`. Recovery ini juga menyelesaikan task worker unknown pada target tersebut; jangan pakai bila worker/API terkait masih hidup. Tidak ada retry otomatis. Snapshot normal dihapus setelah selesai; snapshot crash yang tidak bisa diverifikasi dipertahankan sampai pemeriksaan lokal. Ringkasan tetap lokal sampai data directory dihapus operator.
+
+## Validasi perubahan
+
+Unit test baru memakai respons DeepInfra dan proses OS tiruan. Tidak menjalankan bot produksi, melakukan pengecekan akun, mengirim WhatsApp, atau memanggil model berbayar. Aktivasi Windows nyata dan migrasi MySQL lokal tetap harus dilakukan pada mesin pemiliknya. Untuk cek parser dan skenario intent live opsional, lihat [diagnostik DeepInfra](deepinfra-check.md).
+
+Referensi: [DeepInfra structured outputs](https://docs.deepinfra.com/chat/structured-outputs), [Codex non-interactive](https://learn.chatgpt.com/docs/non-interactive-mode), [Codex permissions](https://learn.chatgpt.com/docs/permissions.md), [Codex config reference](https://learn.chatgpt.com/docs/config-file/config-reference.md).

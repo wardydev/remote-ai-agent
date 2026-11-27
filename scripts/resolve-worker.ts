@@ -24,6 +24,10 @@ try {
   const managed = ledger.process(key!);
   const observed = await new NativeProcessInspector().list();
   const identities = [...(managed?.identity ? [managed.identity] : []),...(managed?.children ?? [])];
+  for (const entry of ledger.unfinished()) if (`${entry.task.payload.projectId}/${entry.task.payload.scriptId}` === key) {
+    const identity = ledger.analysisJob(entry.task.id)?.identity;
+    if (identity) identities.push(identity);
+  }
   if (identities.some(value => observed.some(current => sameProcess(value,current)))) throw new Error('Recorded process tree is still alive');
   // An unidentified/orphaned descendant cannot be disproved from a lost PID.
   // The explicit local flag is the operator's assertion for that remaining gap.

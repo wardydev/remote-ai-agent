@@ -1,15 +1,8 @@
 import { closeSync, copyFileSync, existsSync, ftruncateSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { redactText } from '@remote/protocol';
 import path from 'node:path';
 
-export function sanitize(text: string, secrets: string[] = []): string {
-  let output = text;
-  for (const secret of secrets.filter(value => value.length >= 6).sort((a, b) => b.length - a.length)) output = output.split(secret).join('[REDACTED]');
-  return output.replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+/gi, 'Bearer [REDACTED]')
-    .replace(/\b\d{6,}:[A-Za-z0-9_-]{20,}\b/g, '[REDACTED]')
-    .replace(/\b(?:sk|sk-proj)-[A-Za-z0-9_-]{10,}/g, '[REDACTED]')
-    .replace(/((?:password|passwd|token|secret|api[_-]?key)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi, '$1[REDACTED]')
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
-}
+export const sanitize = redactText;
 export class WorkerLogs {
   constructor(private readonly directory: string, private readonly secrets: string[] = [], private readonly maxBytes = 5 * 1024 * 1024) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -43,4 +36,11 @@ export class WorkerLogs {
     return this.redact(content.slice(-Math.min(100, Math.max(1, lines))).join('\n')).slice(-3500) || '(log kosong)';
   }
   redact(value: string): string { return sanitize(value, this.secrets); }
+  progress(key: string,quietAfterSeconds: number): string {
+    const file = this.file(key);
+    if (!existsSync(file)) return 'Belum ada output. Status progress belum diketahui.';
+    const seconds = Math.max(0,Math.floor((Date.now()-statSync(file).mtimeMs)/1000));
+    return seconds >= quietAfterSeconds ? `Tidak ada output baru selama ${seconds} detik; indikasi perlu diperiksa, belum membuktikan macet (sleep/cooldown mungkin normal).`
+      : `Output terakhir ${seconds} detik lalu.`;
+  }
 }
