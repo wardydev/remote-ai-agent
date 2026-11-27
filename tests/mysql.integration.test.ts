@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { config as loadEnv } from 'dotenv';
 import { createDatabase, migrateDatabase, verifyDatabase } from '../apps/controller/src/database.js';
 import { MySqlTaskStore } from '../apps/controller/src/task-store.js';
-import { validApproval, type TaskPayload } from '../packages/protocol/src/index.js';
+import { validApproval,registryChangeSchema, type TaskPayload } from '../packages/protocol/src/index.js';
 
 // Explicit opt-in: operates on isolated test Agent IDs inside the configured
 // development DB. It never runs a worker or calls Telegram.
@@ -27,6 +27,7 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
       await pool.execute('DELETE a FROM raa_approvals a JOIN raa_tasks t ON t.id=a.task_id WHERE t.agent_id=?',[agentId]);
       await pool.execute('DELETE a FROM raa_audit_logs a JOIN raa_tasks t ON t.id=a.task_id WHERE t.agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_tasks WHERE agent_id=?',[agentId]);
+      await pool.execute('DELETE FROM raa_registry_changes WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_scripts WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_projects WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_agents WHERE id=?',[agentId]);
@@ -53,6 +54,7 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
   it('consumes approval once, signs exactly that payload, and rejects actor mismatch/replay', async () => {
     const request = await store.create(actor,agentId,{ ...payload,action: 'stop' },'test:' + randomUUID());
     expect(request.status).toBe('awaiting_approval');
+    expect((await store.list(actor)).find(task => task.id === request.id)?.approvalId).toBe(request.approvalId);
     expect(await store.approve(request.approvalId!,'999',true)).toBeUndefined();
     const results = await Promise.all([store.approve(request.approvalId!,actor,true),store.approve(request.approvalId!,actor,true)]);
     expect(results.filter(Boolean)).toHaveLength(1);
@@ -68,5 +70,18 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
     await store.recover(agentId);
     expect((await store.get(request.id,actor))?.status).toBe('expired');
     expect(await store.claim(agentId,'test-secret')).toBeUndefined();
+  });
+  it('persists an idempotent registry request, reserves configuration changes, and releases it on a durable result',async () => {
+    const request = registryChangeSchema.parse({ id: randomUUID(),actorId: actor,projectId: 'poc',baseRevision: payload.configRevision,
+      definition: { id: 'new-script',name: 'New script',runtime: 'node',entrypoint: 'new-script.mjs' } });
+    const first = await store.createRegistryChange(agentId,request);
+    expect(first.status).toBe('pending');
+    expect((await new MySqlTaskStore(pool).createRegistryChange(agentId,request)).request).toEqual(request);
+    await expect(store.create(actor,agentId,payload,'registry-blocked:'+randomUUID())).rejects.toThrow('REGISTRY_UPDATING');
+    expect(await store.registryChanges(agentId,'999')).toEqual([]);
+    await store.registryResult(agentId,{ id: request.id,status: 'rejected',code: 'INVALID_SCRIPT',configRevision: payload.configRevision });
+    expect((await store.registryChanges(agentId,actor))[0]?.result?.code).toBe('INVALID_SCRIPT');
+    const next = await store.create(actor,agentId,payload,'registry-released:'+randomUUID());expect(next.status).toBe('queued');
+    await pool.execute('UPDATE raa_tasks SET expires_at=? WHERE id=?',[Date.now()-1,next.id]);await store.recover(agentId);
   });
 });

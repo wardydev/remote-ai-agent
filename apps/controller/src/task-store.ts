@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { approvalSignature, canTransition, needsApproval, payloadHash, terminalStatuses,
   type RegistrySnapshot, type ScriptTask, type TaskEventPayload, type TaskPayload, type TaskResult, type TaskStatus } from '@remote/protocol';
+import type { RegistryChange,RegistryChangeResult } from '@remote/protocol';
+export interface RegistryChangeRecord { request: RegistryChange; status: 'pending'|'applied'|'rejected'; result?: RegistryChangeResult; createdAt: number }
 
 export interface TaskRecord {
   id: string; actorId: string; agentId: string; payload: TaskPayload; status: TaskStatus; expiresAt: number; version: number;
@@ -35,6 +38,9 @@ export interface TaskStore {
   cancel?(id: string,actorId: string): Promise<boolean>;
   cancellations?(agentId: string,actorId?: string): Promise<Array<{ id: string; actorId: string }>>;
   recordAiUsage?(actorId: string,model: string,outcome: string,usage?: { promptTokens?: number; completionTokens?: number; estimatedCost?: number }): Promise<void>;
+  createRegistryChange?(agentId: string,request: RegistryChange): Promise<RegistryChangeRecord>;
+  registryChanges?(agentId: string,actorId?: string): Promise<RegistryChangeRecord[]>;
+  registryResult?(agentId: string,result: RegistryChangeResult): Promise<void>;
 }
 export class MySqlTaskStore implements TaskStore {
   constructor(readonly pool: Pool) {}
@@ -57,7 +63,7 @@ export class MySqlTaskStore implements TaskStore {
       await c.execute('UPDATE raa_scripts SET active=FALSE WHERE agent_id=?', [agentId]);
       for (const project of value.projects) {
         await c.execute('INSERT INTO raa_projects(agent_id,id,name,config_revision) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE name=VALUES(name),config_revision=VALUES(config_revision)', [agentId,project.id,project.name,value.configRevision]);
-        for (const script of project.scripts) await c.execute('INSERT INTO raa_scripts(agent_id,project_id,id,config_revision,active) VALUES(?,?,?,?,TRUE) ON DUPLICATE KEY UPDATE config_revision=VALUES(config_revision),active=TRUE', [agentId,project.id,script.id,value.configRevision]);
+        for (const script of project.scripts) await c.execute('INSERT INTO raa_scripts(agent_id,project_id,id,config_revision,active) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE config_revision=VALUES(config_revision),active=VALUES(active)', [agentId,project.id,script.id,value.configRevision,script.enabled !== false]);
       }
       await this.audit(c,null,null,'registry','updated');
     });
@@ -73,6 +79,8 @@ export class MySqlTaskStore implements TaskStore {
       await c.execute('SELECT id FROM raa_agents WHERE id=? FOR UPDATE', [agentId]);
       const [existing] = await c.execute<RowDataPacket[]>('SELECT t.*,a.id AS approval_id FROM raa_tasks t LEFT JOIN raa_approvals a ON a.task_id=t.id WHERE t.idempotency_key=?', [key]);
       if (existing[0]) return record(existing[0]);
+      const [configuring] = await c.execute<RowDataPacket[]>("SELECT id FROM raa_registry_changes WHERE agent_id=? AND status='pending' LIMIT 1",[agentId]);
+      if (configuring.length) throw new Error('REGISTRY_UPDATING');
       const [target] = await c.execute<RowDataPacket[]>('SELECT config_revision FROM raa_scripts WHERE agent_id=? AND project_id=? AND id=? AND active=TRUE', [agentId,payload.projectId,payload.scriptId]);
       if (target[0]?.config_revision !== payload.configRevision) throw new Error('REGISTRY_CHANGED');
       const id = randomUUID(); const now = Date.now(); const expires = now + 120_000;
@@ -111,7 +119,7 @@ export class MySqlTaskStore implements TaskStore {
     return rows[0] ? record(rows[0]) : undefined;
   }
   async list(actorId: string): Promise<TaskRecord[]> {
-    const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_tasks WHERE actor_id=? ORDER BY created_at DESC LIMIT 10', [actorId]);
+    const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT t.*,a.id AS approval_id FROM raa_tasks t LEFT JOIN raa_approvals a ON a.task_id=t.id WHERE t.actor_id=? ORDER BY t.created_at DESC LIMIT 10', [actorId]);
     return rows.map(record);
   }
   async claim(agentId: string, secret: string, actorId?: string): Promise<ScriptTask | undefined> {
@@ -211,6 +219,37 @@ export class MySqlTaskStore implements TaskStore {
   async recordAiUsage(actorId: string,model: string,outcome: string,usage: { promptTokens?: number; completionTokens?: number; estimatedCost?: number } = {}): Promise<void> {
     const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
     await this.pool.execute('INSERT INTO raa_ai_usage VALUES(?,?,?,?,?,?,?,?,?)',[randomUUID(),actorId,'deepinfra',model,count(usage.promptTokens),count(usage.completionTokens),count(usage.estimatedCost),outcome,Date.now()]);
+  }
+  async createRegistryChange(agentId: string,request: RegistryChange): Promise<RegistryChangeRecord> {
+    return this.transaction(async c => {
+      await c.execute('SELECT id FROM raa_agents WHERE id=? FOR UPDATE',[agentId]);
+      const [previous] = await c.execute<RowDataPacket[]>('SELECT * FROM raa_registry_changes WHERE id=?',[request.id]);
+      if (previous[0]) {
+        if (previous[0].actor_id !== request.actorId || previous[0].agent_id !== agentId || !isDeepStrictEqual(decode(previous[0].request_json),request)) throw new Error('REQUEST_CONFLICT');
+        return { request,status: previous[0].status,result: previous[0].result_json ? decode(previous[0].result_json) : undefined,createdAt: Number(previous[0].created_at) };
+      }
+      const [pending] = await c.execute<RowDataPacket[]>("SELECT id FROM raa_registry_changes WHERE agent_id=? AND status='pending' LIMIT 1",[agentId]);
+      const [tasks] = await c.execute<RowDataPacket[]>("SELECT id FROM raa_tasks WHERE agent_id=? AND status IN ('awaiting_approval','queued','dispatched','accepted','running','unknown') LIMIT 1",[agentId]);
+      if (pending.length || tasks.length) throw new Error('BUSY');
+      const [agents] = await c.execute<RowDataPacket[]>('SELECT config_revision FROM raa_agents WHERE id=?',[agentId]);
+      if (agents[0]?.config_revision !== request.baseRevision) throw new Error('REVISION_CHANGED');
+      const now = Date.now();
+      await c.execute('INSERT INTO raa_registry_changes(id,actor_id,agent_id,project_id,script_id,request_json,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',[
+        request.id,request.actorId,agentId,request.projectId,request.definition.id,JSON.stringify(request),'pending',now,now]);
+      await this.audit(c,request.actorId,null,'registry.request','pending'); return { request,status: 'pending',createdAt: now };
+    });
+  }
+  async registryChanges(agentId: string,actorId?: string): Promise<RegistryChangeRecord[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_registry_changes WHERE agent_id=? AND (? IS NULL OR actor_id=?) ORDER BY created_at DESC LIMIT 30',[agentId,actorId ?? null,actorId ?? null]);
+    return rows.map(row => ({ request: decode<RegistryChange>(row.request_json),status: row.status,result: row.result_json ? decode<RegistryChangeResult>(row.result_json) : undefined,createdAt: Number(row.created_at) }));
+  }
+  async registryResult(agentId: string,result: RegistryChangeResult): Promise<void> {
+    await this.transaction(async c => {
+      const [rows] = await c.execute<RowDataPacket[]>('SELECT * FROM raa_registry_changes WHERE id=? AND agent_id=? FOR UPDATE',[result.id,agentId]);
+      if (!rows[0] || rows[0].status !== 'pending') return;
+      await c.execute("UPDATE raa_registry_changes SET status=?,result_json=?,updated_at=? WHERE id=?",[result.status,JSON.stringify(result),Date.now(),result.id]);
+      await this.audit(c,rows[0].actor_id,null,'registry.result',result.code);
+    });
   }
   // Explicit local operator correction, never callable over Telegram/WSS.
   async resolveUnknown(id: string): Promise<void> {

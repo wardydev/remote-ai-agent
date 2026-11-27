@@ -2,6 +2,8 @@
 
 Controller lokal dan Agent Windows untuk kendali melalui Telegram. Implementasi mencakup koneksi, status/usage, dan task worker dummy yang memerlukan aktivasi; belum merupakan MVP lengkap. Tidak menggunakan Docker.
 
+Dashboard privat untuk Agent, project, script, task, log, dan pendaftaran script dinamis tersedia di `/dashboard`. Ikuti [aktivasi dashboard](docs/dashboard.md) untuk migration 3, login, dan upgrade Agent sekali; penambahan script setelah aktivasi tidak memerlukan build/restart.
+
 ## Yang sudah diimplementasikan
 
 - Monorepo TypeScript: Controller Fastify, Agent native Node.js, shared protocol Zod.

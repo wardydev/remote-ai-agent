@@ -39,8 +39,11 @@ export const registrySnapshotSchema = z.object({
   configRevision: z.string().regex(/^[a-f0-9]{64}$/),
   projects: z.array(z.object({ id: resourceId, name: z.string().min(1).max(80),
     analysisEnabled: z.boolean().optional(), takeoverConfirmed: z.boolean().optional(),
+    runtimes: z.array(z.enum(['php','node'])).max(2).optional(),
     scripts: z.array(z.object({ id: resourceId, type: z.literal('long-running'),
       role: z.enum(['api','bot-login','worker']).optional(), dependsOn: z.array(resourceId).max(16).optional(),
+      name: z.string().max(80).optional(),aliases: z.array(z.string().max(40)).max(4).optional(),enabled: z.boolean().optional(),
+      runtime: z.enum(['php','node']).optional(),entrypoint: z.string().max(180).optional(),quietAfterSeconds: z.number().int().optional(),managedByDashboard: z.boolean().optional(),
     }).strict()).max(16),
   }).strict()).max(8),
 }).strict();

@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
-import { registrySnapshotSchema, resourceId, type RegistrySnapshot } from '@remote/protocol';
+import { MAX_PAYLOAD_BYTES,registrySnapshotSchema, resourceId, scriptDefinitionSchema, type RegistrySnapshot, type RegistryChange, type RegistryChangeResult } from '@remote/protocol';
 import { z } from 'zod';
 
 const configSchema = z.object({
   configRevision: z.number().int().positive(), allowedExecutables: z.array(z.string().min(1)).min(1).max(8),
+  lastChangeId: z.string().uuid().optional(),
   projects: z.array(z.object({ id: resourceId, name: z.string().min(1).max(80), path: z.string().min(1),
     takeoverConfirmed: z.boolean().default(true),
     analysis: z.object({ enabled: z.boolean(), sourceFiles: z.array(z.string().min(1).max(200)).max(20),timeoutMs: z.number().int().min(10_000).max(120_000).default(90_000) }).strict().optional(),
@@ -14,6 +15,8 @@ const configSchema = z.object({
       role: z.enum(['api','bot-login','worker']).default('worker'), dependsOn: z.array(resourceId).max(16).default([]),
       health: z.object({ url: z.string().url(),port: z.number().int().min(1).max(65535),startupTimeoutMs: z.number().int().min(1000).max(45_000).default(30_000) }).strict().optional(),
       quietAfterSeconds: z.number().int().min(120).max(86400).default(900),
+      name: z.string().min(2).max(80).optional(),aliases: scriptDefinitionSchema.innerType().shape.aliases.optional(),enabled: z.boolean().optional(),
+      runtime: z.enum(['php','node']).optional(),entrypoint: z.string().max(180).optional(),managedByDashboard: z.boolean().optional(),
     }).strict()).max(16),
   }).strict()).min(1).max(8),
 }).strict();
@@ -28,11 +31,13 @@ function inside(parent: string, child: string): boolean {
   return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
 }
 export class ScriptRegistry {
-  readonly snapshot: RegistrySnapshot;
+  snapshot: RegistrySnapshot;
+  private config: z.infer<typeof configSchema>;
   private readonly scripts = new Map<string, RegisteredScript>();
   private readonly projects = new Map<string, RegisteredProject>();
-  constructor(file: string) {
-    const config = configSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
+  constructor(private readonly file: string,input?: unknown) {
+    const config = configSchema.parse(input ?? JSON.parse(readFileSync(file, 'utf8')));
+    this.config = config;
     const allowed = config.allowedExecutables.map(canonical);
     for (const project of config.projects) {
       project.path = canonical(project.path);
@@ -61,6 +66,7 @@ export class ScriptRegistry {
         for (const dependency of target.dependsOn) visit(dependency,[...chain,id]);
       };
       for (const script of project.scripts) visit(script.id,[]);
+      for (const script of project.scripts) if (script.enabled !== false && script.dependsOn.some(id => project.scripts.find(value => value.id === id)?.enabled === false)) throw new Error('Enabled dependency required');
       for (const source of project.analysis?.sourceFiles ?? []) {
         if (path.isAbsolute(source) || source.split(/[\\/]/).some(part => ['..','.env','.git','node_modules','uploads','temp-test-html','.codex','.agents'].includes(part))
           || /cookie|credential|secret|\.env|\.pem|\.key|state|results/i.test(source) || !/\.(php|[cm]?js|ts|json)$/i.test(source)) throw new Error('Analysis source allowlist rejected');
@@ -70,15 +76,59 @@ export class ScriptRegistry {
       configRevision: createHash('sha256').update(JSON.stringify(config)).digest('hex'),
       projects: config.projects.map(project => ({ id: project.id, name: project.name,
         takeoverConfirmed: project.takeoverConfirmed,analysisEnabled: project.analysis?.enabled ?? false,
-        scripts: project.scripts.map(script => ({ id: script.id, type: script.type,role: script.role,dependsOn: script.dependsOn })),
+        runtimes: this.runtimes(),
+        scripts: project.scripts.map(script => ({ id: script.id, type: script.type,role: script.role,dependsOn: script.dependsOn,
+          name: script.name,aliases: script.aliases,enabled: script.enabled,runtime: script.runtime,entrypoint: script.entrypoint,
+          quietAfterSeconds: script.quietAfterSeconds,managedByDashboard: script.managedByDashboard,
+        })),
       })),
     });
+    if (Buffer.byteLength(JSON.stringify(this.snapshot)) > MAX_PAYLOAD_BYTES-512) throw new Error('Registry snapshot exceeds transport capacity');
   }
-  get(projectId: string, scriptId: string): RegisteredScript | undefined { return this.scripts.get(`${projectId}/${scriptId}`); }
+  private executable(runtime: 'php' | 'node'): string | undefined {
+    return this.config.allowedExecutables.map(canonical).find(file => runtime === 'php' ? /^php(?:\.exe)?$/i.test(path.basename(file)) : file === realpathSync(process.execPath));
+  }
+  private runtimes(): Array<'php'|'node'> { return (['php','node'] as const).filter(runtime => !!this.executable(runtime)); }
+  get(projectId: string, scriptId: string): RegisteredScript | undefined { const value = this.scripts.get(`${projectId}/${scriptId}`); return value?.enabled === false ? undefined : value; }
   project(id: string): RegisteredProject | undefined { return this.projects.get(id); }
   fingerprint(projectId: string, scriptId: string): string {
     const script = this.get(projectId,scriptId);
     if (!script) throw new Error('Unknown script');
-    return createHash('sha256').update(JSON.stringify(script)).digest('hex');
+    const { name,aliases,enabled,runtime,entrypoint,managedByDashboard,...execution } = script;
+    return createHash('sha256').update(JSON.stringify(execution)).digest('hex');
+  }
+  lastChangeId(): string | undefined { return this.config.lastChangeId; }
+  apply(change: RegistryChange,isStopped: (key: string) => boolean): RegistryChangeResult {
+    const result = (status: RegistryChangeResult['status'],code: RegistryChangeResult['code']): RegistryChangeResult => ({ id: change.id,status,code,configRevision: this.snapshot.configRevision });
+    if (this.config.lastChangeId === change.id) return result('applied','APPLIED');
+    if (change.baseRevision !== this.snapshot.configRevision) return result('rejected','REVISION_CHANGED');
+    try { if (new ScriptRegistry(this.file).snapshot.configRevision !== this.snapshot.configRevision) return result('rejected','REVISION_CHANGED'); }
+    catch { return result('rejected','WRITE_FAILED'); }
+    const next = structuredClone(this.config); const project = next.projects.find(value => value.id === change.projectId);
+    if (!project) return result('rejected','INVALID_SCRIPT');
+    const definition = scriptDefinitionSchema.safeParse(change.definition); if (!definition.success) return result('rejected','INVALID_SCRIPT');
+    const d = definition.data; const existing = project.scripts.find(value => value.id === d.id);
+    if (existing && !existing.managedByDashboard) return result('rejected','INVALID_SCRIPT');
+    if (existing && !isStopped(`${project.id}/${d.id}`)) return result('rejected','PROCESS_NOT_STOPPED');
+    try {
+      const executable = this.executable(d.runtime); if (!executable) return result('rejected','INVALID_SCRIPT');
+      const entrypoint = canonical(path.join(project.path,d.entrypoint));
+      if (!inside(project.path,entrypoint) || !statSync(entrypoint).isFile()) return result('rejected','INVALID_SCRIPT');
+      const script: RegisteredScript = { id: d.id,name: d.name,aliases: d.aliases,enabled: d.enabled,runtime: d.runtime,entrypoint: d.entrypoint,managedByDashboard: true,
+        executable,args: [entrypoint],workingDirectory: project.path,type: 'long-running',role: 'worker',dependsOn: d.dependsOn,quietAfterSeconds: d.quietAfterSeconds };
+      if (existing) project.scripts[project.scripts.indexOf(existing)] = script; else project.scripts.push(script);
+      next.configRevision++; next.lastChangeId = change.id;
+      let candidate: ScriptRegistry;
+      try { candidate = new ScriptRegistry(this.file,next); } catch (error) { return result('rejected',error instanceof Error && /dependency/i.test(error.message) ? 'DEPENDENCY_CONFLICT' : 'INVALID_SCRIPT'); }
+      // Validate everything before atomic replacement. Existing registry is never
+      // truncated; a crash after rename is recovered using lastChangeId.
+      const temporary = this.file+'.'+change.id+'.tmp';
+      try { writeFileSync(temporary,JSON.stringify(next,null,2)+'\n',{ flag: 'wx',mode: 0o600,flush: true }); renameSync(temporary,this.file); }
+      catch { try { unlinkSync(temporary); } catch {} return result('rejected','WRITE_FAILED'); }
+      this.config = candidate.config; this.snapshot = candidate.snapshot;
+      this.scripts.clear(); for (const [key,value] of candidate.scripts) this.scripts.set(key,value);
+      this.projects.clear(); for (const [key,value] of candidate.projects) this.projects.set(key,value);
+      return result('applied','APPLIED');
+    } catch { return result('rejected','INVALID_SCRIPT'); }
   }
 }

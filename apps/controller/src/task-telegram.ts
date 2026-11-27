@@ -29,7 +29,7 @@ export function installTaskCommands(bot: Bot, tasks?: TaskService): void {
       const registry = await tasks.store.scripts(tasks.agentId);
       await ctx.reply(registry ? [`${tasks.agentId}: ${tasks.online() ? 'online' : 'unreachable — registry terakhir'}`,
         `Revisi: ${registry.configRevision.slice(0,12)}`,
-        ...registry.projects.flatMap(project => project.scripts.map(script => `${project.id}/${script.id} (${script.type})`)),
+        ...registry.projects.flatMap(project => project.scripts.map(script => `${project.id}/${script.id}${script.name ? ' — '+script.name : ''} (${script.enabled === false ? 'nonaktif' : script.type})`)),
         'Status proses: /scripts <project>/<script>',
       ].join('\n').slice(0,4000) : 'Registry belum diterima dari Agent.');
     } catch { await ctx.reply('Registry sementara tidak tersedia.'); }

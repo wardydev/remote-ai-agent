@@ -149,4 +149,15 @@ describe('task Telegram commands with fake delivery', () => {
     await send('nyalakan'); await send('jangan jalankan API'); expect(f.service.submit).not.toHaveBeenCalled();
     expect(f.calls.some(call => String(call.payload.text).includes('Tidak ada tindakan'))).toBe(true);
   });
+  it('uses a newly published script and alias without recreating the bot',async () => {
+    const classify = vi.fn<IntentProvider['classify']>(async () => ({ intent: { decision: 'clarify',action: null,target: null } }));
+    const f = fixture({ classify }); const send = sequence(f); await send('/scripts');
+    f.service.store.scripts.mockImplementation(async () => ({ configRevision: 'b'.repeat(64),projects: [{ id: 'bot-check',name: 'Bot',analysisEnabled: true,scripts: [
+      { id: 'api',role: 'api',type: 'long-running' },{ id: 'bot-login',role: 'bot-login',type: 'long-running' },
+      { id: 'check-service',role: 'worker',type: 'long-running',name: 'Check service',aliases: ['cek premium'] },
+    ] }] }));
+    await send('jalankan cek premium');
+    expect(f.service.submit).toHaveBeenCalledWith('123','start','bot-check','check-service',50,1002,undefined);
+    expect(classify).toHaveBeenLastCalledWith('jalankan cek premium',expect.objectContaining({ scripts: expect.arrayContaining([expect.objectContaining({ id: 'check-service',aliases: ['cek premium'] })]) }));
+  });
 });

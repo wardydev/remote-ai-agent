@@ -7,6 +7,8 @@ import { AgentRegistry } from './agents.js';
 import { UsageService } from './usage.js';
 import { TaskService } from './tasks.js';
 import type { TaskStore } from './task-store.js';
+import { RegistryManagement,TelemetryCache } from './registry-management.js';
+import { installDashboard } from './dashboard.js';
 
 export function validAgentCredentials(expectedId: string, expectedToken: string, id: string | undefined, authorization: string | undefined): boolean {
   if (id !== expectedId || !authorization?.startsWith('Bearer ')) return false;
@@ -29,8 +31,13 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   };
   const usage = new UsageService(registry,send);
   const tasks = taskStore ? new TaskService(taskStore,registry,config.AGENT_ID,config.AGENT_TOKEN,send,config.TELEGRAM_OWNER_ID) : undefined;
+  const registryManagement = taskStore ? new RegistryManagement(taskStore,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID ?? '',send) : undefined;
+  const telemetry = new TelemetryCache();
+  if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage });
   const taskTimer = setInterval(() => { void tasks?.tick().catch(() => app.log.error('Task queue operation failed; no task automatically replayed')); },1000);
   taskTimer.unref();
+  const registryTimer = setInterval(() => { void registryManagement?.tick().catch(() => app.log.error('Registry queue operation failed')); },2000);
+  registryTimer.unref();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES, perMessageDeflate: false });
 
   // Deliberately contains no registry, credentials, or machine metrics.
@@ -92,7 +99,9 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         }
         if (sockets.get(agentId) !== ws) { ws.close(1008, 'Connection superseded'); return; }
         lastSeen = Date.now();
-        if (event.type === 'script.registry' || event.type === 'task.event') {
+        if (event.type === 'script.telemetry') {
+          if (registry.list().some(agent => agent.id === agentId && agent.capabilities?.includes('script.telemetry'))) telemetry.accept(event.payload);
+        } else if (event.type === 'script.registry' || event.type === 'task.event' || event.type === 'registry.result') {
           if (!tasks) return;
           if (!registry.list().some(agent => agent.id === agentId && agent.capabilities?.includes('script.control'))) {
             ws.close(1008,'Script capability not registered'); return;
@@ -102,6 +111,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
           durableEvents = durableEvents.then(async () => {
             if (ws.readyState !== WebSocket.OPEN || sockets.get(agentId) !== ws) return;
             if (event.type === 'script.registry') await tasks.register(event.payload);
+            else if (event.type === 'registry.result') await registryManagement?.result(event.payload);
             else if (await tasks.event(event.payload)) {
               if (ws.readyState === WebSocket.OPEN) send(agentId, { version: 1,messageId: randomUUID(),agentId,
                 timestamp: new Date().toISOString(),type: 'event.ack',payload: { eventId: event.payload.eventId } });
@@ -133,9 +143,11 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   app.addHook('onClose', async () => {
     usage.close();
     clearInterval(taskTimer);
+    clearInterval(registryTimer);
+    await registryManagement?.close();
     await tasks?.close();
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
   });
-  return { app, registry, usage, tasks };
+  return { app, registry, usage, tasks,registryManagement,telemetry };
 }

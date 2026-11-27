@@ -10,6 +10,7 @@ export const agentConfigSchema = z.object({
   CODEX_EXECUTABLE: z.string().min(1).optional(),
   CODEX_USAGE_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(15_000).default(12_000),
   SCRIPT_CONTROL_ENABLED: z.enum(['true','false']).default('false'),
+  REGISTRY_MANAGEMENT_ENABLED: z.enum(['true','false']).default('false'),
   AGENT_DATA_DIR: z.string().min(1).optional(),
   SCRIPT_REGISTRY_FILE: z.string().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),

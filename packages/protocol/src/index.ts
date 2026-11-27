@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { registrySnapshotSchema, scriptTaskSchema, taskEventPayloadSchema } from './tasks.js';
+import { registryChangeSchema, registryChangeResultSchema, scriptTelemetrySchema } from './registry-changes.js';
 export * from './tasks.js';
 export * from './redact.js';
+export * from './registry-changes.js';
 
 export const HEARTBEAT_MS = 15_000;
 export const OFFLINE_MS = 45_000;
@@ -62,7 +64,7 @@ const envelope = {
 export const agentEventSchema = z.discriminatedUnion('type', [
   z.object({ ...envelope, type: z.literal('agent.register'), payload: z.object({
     agentVersion: z.literal('0.1.0'), metrics: metricsSchema,
-    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control'])).min(1).max(3),
+    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry'])).min(1).max(5),
   }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('agent.heartbeat'), payload: z.object({ metrics: metricsSchema }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('codex.usage.result'), payload: z.object({
@@ -70,6 +72,8 @@ export const agentEventSchema = z.discriminatedUnion('type', [
   }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('script.registry'), payload: registrySnapshotSchema }).strict(),
   z.object({ ...envelope, type: z.literal('task.event'), payload: taskEventPayloadSchema }).strict(),
+  z.object({ ...envelope,type: z.literal('registry.result'),payload: registryChangeResultSchema }).strict(),
+  z.object({ ...envelope,type: z.literal('script.telemetry'),payload: scriptTelemetrySchema }).strict(),
 ]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
 export const controllerEventSchema = z.discriminatedUnion('type', [z.object({
@@ -84,6 +88,7 @@ z.object({ ...envelope, type: z.literal('task.execute'), payload: scriptTaskSche
 z.object({ ...envelope, type: z.literal('event.ack'), payload: z.object({ eventId: z.string().uuid() }).strict() }).strict(),
 z.object({ ...envelope, type: z.literal('task.reconcile'), payload: z.object({ taskIds: z.array(z.string().uuid()).max(50) }).strict() }).strict(),
 z.object({ ...envelope, type: z.literal('task.cancel'), payload: z.object({ taskId: z.string().uuid(),actorId: z.string().regex(/^[1-9]\d{0,19}$/) }).strict() }).strict(),
+z.object({ ...envelope,type: z.literal('registry.change'),payload: registryChangeSchema }).strict(),
 ]);
 
 export function isOwnerPrivateChat(ownerId: number, userId: number | undefined, chatType: string | undefined): boolean {

@@ -24,14 +24,16 @@ export class ExecutionLedger {
       CREATE TABLE IF NOT EXISTS local_audit(id TEXT PRIMARY KEY, script_key TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS analysis_jobs(task_id TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS analysis_context(context_key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS registry_changes(id TEXT PRIMARY KEY,value TEXT NOT NULL);
       INSERT OR IGNORE INTO schema_migrations VALUES(1);`);
     try { this.transaction(() => {
       const version = this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number };
-      if (version.version > 2) throw new Error('Ledger schema is newer than this Agent');
+      if (version.version > 3) throw new Error('Ledger schema is newer than this Agent');
       const previous = this.db.prepare('SELECT expires_at FROM runtime_owner WHERE id=1').get() as { expires_at: number } | undefined;
       if (previous && previous.expires_at > Date.now()) throw new Error('Another Agent owns this ledger; wait for lease expiry');
       this.db.prepare('INSERT OR REPLACE INTO runtime_owner VALUES(1,?,?)').run(this.owner, Date.now() + 30_000);
       this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(2)');
+      this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(3)');
       this.db.exec("UPDATE execution_ledger SET status='unknown' WHERE status IN ('accepted','running')");
     }); } catch (error) { this.db.close(); throw error; }
   }
@@ -125,6 +127,13 @@ export class ExecutionLedger {
     });
   }
   unfinished(): LedgerTask[] { return (this.db.prepare("SELECT id FROM execution_ledger WHERE status='unknown'").all() as Array<{ id: string }>).map(row => this.get(row.id)!); }
+  unsettled(): boolean { return !!this.db.prepare("SELECT id FROM execution_ledger WHERE status IN ('accepted','running','unknown') LIMIT 1").get(); }
+  registryResult(id: string,value?: import('@remote/protocol').RegistryChangeResult): import('@remote/protocol').RegistryChangeResult | undefined {
+    this.assertOwner();
+    if (value) this.db.prepare('INSERT OR REPLACE INTO registry_changes VALUES(?,?)').run(id,JSON.stringify(value));
+    const row = this.db.prepare('SELECT value FROM registry_changes WHERE id=?').get(id) as { value: string } | undefined;
+    return row ? JSON.parse(row.value) : undefined;
+  }
   analysisJob(id: string, value?: { identity: ProcessIdentity | null; directory: string }): { identity: ProcessIdentity | null; directory: string } | undefined {
     this.assertOwner();
     if (value) this.db.prepare('INSERT OR REPLACE INTO analysis_jobs VALUES(?,?)').run(id,JSON.stringify(value));

@@ -24,11 +24,11 @@ export class TaskService {
   online(): boolean { return !!this.agents.list().find(agent => agent.id === this.agentId && agent.online && agent.capabilities?.includes('script.control')); }
   async register(value: RegistrySnapshot): Promise<void> { await this.store.registry(this.agentId,value); }
   async heartbeat(): Promise<void> { if (!this.closed) await this.store.heartbeat(this.agentId); }
-  async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number,prompt?: string): Promise<TaskRecord> {
+  async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number|string,prompt?: string): Promise<TaskRecord> {
     if (this.allowedActor && actorId !== this.allowedActor) throw new Error('UNAUTHORIZED');
     if (!this.online()) throw new Error('AGENT_OFFLINE');
     const registry = await this.store.scripts(this.agentId);
-    if (!registry?.projects.some(project => project.id === projectId && project.scripts.some(script => script.id === scriptId))) throw new Error('UNKNOWN_SCRIPT');
+    if (!registry?.projects.some(project => project.id === projectId && project.scripts.some(script => script.id === scriptId && script.enabled !== false))) throw new Error('UNKNOWN_SCRIPT');
     const project = registry.projects.find(project => project.id === projectId)!;
     if (action === 'analyze' && (!project.analysisEnabled || !prompt?.trim())) throw new Error('ANALYSIS_DISABLED');
     const payload = taskPayloadSchema.parse({ action,projectId,scriptId,lines,configRevision: registry.configRevision,

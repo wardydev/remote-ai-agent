@@ -39,6 +39,11 @@ export function startAgent(config: AgentConfig, options: {
     let activeUsage: AbortController | undefined;
     const usageRequests = new Set<string>();
     let lastPong = Date.now();
+    let reporting = false; let lastReport = 0;
+    const publishRegistry = () => {
+      if (tasks && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ version: 1,messageId: randomUUID(),agentId: config.AGENT_ID,
+        timestamp: new Date().toISOString(),type: 'script.registry',payload: tasks.registry.snapshot }));
+    };
     const flushTasks = () => {
       if (registered && tasks && ws.readyState === WebSocket.OPEN) for (const payload of tasks.events()) {
         if (ws.bufferedAmount > MAX_PAYLOAD_BYTES*8) break;
@@ -49,12 +54,20 @@ export function startAgent(config: AgentConfig, options: {
     const taskTimer = setInterval(() => { try {
       if (tasks && !tasks.healthy()) throw new Error('Task runtime stopped');
       flushTasks(); tasks?.maintain();
+      if (registered && tasks && !reporting && Date.now()-lastReport >= 10_000) {
+        reporting = true; lastReport = Date.now();
+        void tasks.telemetry().then(report => {
+          if (stopped || ws.readyState !== WebSocket.OPEN) return;
+          for (let offset=0;offset<report.scripts.length;offset+=16) ws.send(JSON.stringify({ version: 1,messageId: randomUUID(),agentId: config.AGENT_ID,
+            timestamp: new Date().toISOString(),type: 'script.telemetry',payload: { ...report,scripts: report.scripts.slice(offset,offset+16).map(item => ({ ...item,result: { ...item.result,text: item.result.text?.slice(0,180) } })) } }));
+        }).catch(() => logger.warn('Script observation unavailable')).finally(() => { reporting = false; });
+      }
     } catch { logger.error('Task ledger or log maintenance failed; stopping Agent'); stopped = true; ws.terminate(); tasks?.stop(); } },5000);
     const registrationTimer = setTimeout(() => ws.terminate(), 15_000);
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control'] : [])] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : [])] : [])] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));
@@ -70,6 +83,16 @@ export function startAgent(config: AgentConfig, options: {
         ws.close(1008, 'Invalid controller event'); return;
       }
       const event = parsed.data;
+      if (event.type === 'registry.change') {
+        if (!registered || !tasks) { ws.close(1008,'Register script control first'); return; }
+        try {
+          const result = config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? tasks.change(event.payload)
+            : { id: event.payload.id,status: 'rejected',code: 'DISABLED',configRevision: tasks.registry.snapshot.configRevision };
+          publishRegistry();
+          ws.send(JSON.stringify({ version: 1,messageId: randomUUID(),agentId: config.AGENT_ID,timestamp: new Date().toISOString(),type: 'registry.result',payload: result }));
+        } catch { logger.warn('Registry change not acknowledged; durable request will be reconciled'); }
+        return;
+      }
       if (event.type === 'task.execute' || event.type === 'event.ack' || event.type === 'task.reconcile' || event.type === 'task.cancel') {
         if (!registered || !tasks) { ws.close(1008,'Task control not enabled'); return; }
         try {
@@ -113,8 +136,7 @@ export function startAgent(config: AgentConfig, options: {
       clearTimeout(registrationTimer);
       logger.info({ agentId: config.AGENT_ID }, 'Agent connected and registered');
       if (tasks) {
-        ws.send(JSON.stringify({ version: 1,messageId: randomUUID(),agentId: config.AGENT_ID,
-          timestamp: new Date().toISOString(),type: 'script.registry',payload: tasks.registry.snapshot }));
+        publishRegistry();
         flushTasks();
       }
       heartbeatTimer = setInterval(() => send('agent.heartbeat'), HEARTBEAT_MS);

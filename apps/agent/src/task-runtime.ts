@@ -4,7 +4,9 @@ import { WorkerLogs } from './logs.js';
 import { ScriptRegistry } from './script-registry.js';
 import { ScriptSupervisor } from './supervisor.js';
 import { CodexAnalysis } from './analysis.js';
-import type { ScriptTask, TaskEventPayload } from '@remote/protocol';
+import type { ScriptTask, TaskEventPayload, RegistryChange, RegistryChangeResult, ScriptTelemetry } from '@remote/protocol';
+import { NativeProcessInspector } from './processes.js';
+import { observeManagedProcess } from './process-observation.js';
 
 export class AgentTaskRuntime {
   readonly registry: ScriptRegistry;
@@ -40,6 +42,23 @@ export class AgentTaskRuntime {
     this.active.add(work);
   }
   cancel(id: string,actor: string): void { if (!this.stopped) this.analysis.cancel(id,actor); }
+  change(change: RegistryChange): RegistryChangeResult {
+    if (this.stopped) return { id: change.id,status: 'rejected',code: 'DISABLED',configRevision: this.registry.snapshot.configRevision };
+    const previous = this.ledger.registryResult(change.id); if (previous) return previous;
+    const result = this.registry.lastChangeId() === change.id ? { id: change.id,status: 'applied' as const,code: 'APPLIED' as const,configRevision: this.registry.snapshot.configRevision }
+      : this.active.size || this.ledger.unsettled() ? { id: change.id,status: 'rejected' as const,code: 'BUSY' as const,configRevision: this.registry.snapshot.configRevision }
+      : this.registry.apply(change,key => !this.ledger.process(key) || this.ledger.process(key)?.status === 'stopped');
+    this.ledger.registryResult(change.id,result); return result;
+  }
+  async telemetry(): Promise<ScriptTelemetry> {
+    const revision = this.registry.snapshot.configRevision; const inspector = new NativeProcessInspector();
+    let list: Awaited<ReturnType<NativeProcessInspector['list']>> = []; let failed = false;
+    try { list = await inspector.list(); } catch { failed = true; }
+    if (this.stopped) return { configRevision: revision,observedAt: new Date().toISOString(),scripts: [] };
+    return { configRevision: revision,observedAt: new Date().toISOString(),scripts: this.registry.snapshot.projects.flatMap(project => project.scripts.map(script => ({
+      projectId: project.id,scriptId: script.id,result: failed ? { code: 'PROCESS_UNKNOWN' as const,processStatus: 'unknown' as const } : observeManagedProcess(this.ledger.process(`${project.id}/${script.id}`),list),
+    }))) };
+  }
   async reconcile(ids: string[]): Promise<void> { if (!this.stopped) { await this.analysis.recover(); await this.supervisor.reconcile(ids); } }
   events(): TaskEventPayload[] { return this.stopped ? [] : this.ledger.outbox(); }
   healthy(): boolean { return !this.stopped; }
