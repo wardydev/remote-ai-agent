@@ -104,18 +104,57 @@ Jika target investigasi `api`, gunakan `bot-check/api`. Recovery ini juga menyel
 
 ### Diagnostik kegagalan Codex
 
-Hasil `ANALYSIS_FAILED` kini menyertakan exit code dan kategori: `CONFIGURATION`, `AUTHENTICATION`, `RATE_LIMIT`, `POLICY`, `NETWORK`, `OUTPUT_LIMIT`, `SPAWN_FAILED`/`EXECUTABLE_NOT_FOUND`, `PROCESS_EXIT`, atau `NO_REPORT`. Kategori menunjukkan pola error yang terdeteksi, bukan kepastian diagnosis untuk semua pesan provider. Jika penyebab belum dikenali, respons menyatakan hal itu. Tidak ada raw stderr, prompt, atau credential yang dikirim; hanya penjelasan tetap dan nama opsi yang ada dalam allowlist.
+Hasil `ANALYSIS_FAILED` menyertakan exit code dan kategori yang disanitasi. `POLICY` memerlukan pola penolakan eksplisit; kata “sandbox” dalam banner tidak cukup. HTTP 403 menjadi `UPSTREAM_DENIED`, bukan bukti penolakan sandbox lokal. Kategori tambahan: `SANDBOX_SETUP`, `SANDBOX_UNSUPPORTED`, `FILESYSTEM_ACCESS`, `MODEL_UNAVAILABLE`, dan `TLS`. Autentikasi, kuota, konfigurasi, jaringan, batas output, dan exit tanpa sebab yang dikenali tetap dibedakan. Pesan kegagalan JSONL yang dikenali diprioritaskan atas warning stderr. Raw error, prompt, dan credential tidak ditampilkan.
 
-Untuk memeriksa kompatibilitas konfigurasi Codex di RDP tanpa menjalankan model, dari root repository Windows:
+Investigasi dan tombol **Uji Codex** memakai pembentuk opsi yang sama: native executable, environment tersaring, model, backend Windows, permission profile, dan credential-store dari sesi autentikasi. Tambahkan pada `.env.agent` RDP:
+
+```dotenv
+CODEX_WINDOWS_SANDBOX=elevated
+# Opsional: gunakan ID model yang tersedia pada sesi Codex Anda.
+# CODEX_ANALYSIS_MODEL=gpt-6.2-sol
+```
+
+Model yang tidak diisi memakai default paket Codex, karena investigasi sengaja melewati config user. Tidak ada pemilihan model cadangan otomatis. `CODEX_HOME`, jika ditentukan, harus sama untuk login dan Agent. Gunakan akun Windows dan native `codex.exe` yang sama; `codex.cmd` hanya wrapper terminal. `CODEX_EXECUTABLE` dapat menunjuk native executable secara eksplisit. Jangan menyalin credential ke snapshot.
+
+Windows Agent ini sebelumnya melaporkan build `17763`; jangan memilih MXC untuk mesin tersebut. Backend `elevated` memerlukan provisioning lokal. Nama backend tidak berarti model berjalan sebagai administrator. Backend `unelevated` tidak diterima konfigurasi aplikasi ini karena tidak mendukung deny-read yang diperlukan. Managed requirements tetap berlaku dan tidak dilewati. Lihat [dokumentasi sandbox Windows](https://learn.chatgpt.com/docs/windows/windows-sandbox).
+
+### Urutan pengujian RDP
+
+1. Perbarui source Windows, jalankan `pnpm.cmd install` dan `pnpm.cmd build`. Pertahankan `.env.agent`, registry, login, dan data directory. Perbarui/build Controller lokal juga karena kode diagnostik autentikasi bertambah. Tidak ada migrasi database.
+2. Dari terminal Windows yang memakai identitas Agent, periksa konfigurasi tanpa model:
 
 ```powershell
 $env:ENV_FILE = (Resolve-Path .env.agent).Path
 pnpm.cmd analysis:check
 ```
 
-Pemeriksaan memakai `codex app-server --print-startup-config` dengan CODEX_HOME sementara, opsi permission/tool yang sama, dan konfigurasi sistem Windows yang berlaku. Tidak mengubah login atau config operator. Keberhasilan check hanya membuktikan konfigurasi diterima, bukan login/kuota/eksekusi investigasi berhasil. Adapter tidak menghapus strict-config, menonaktifkan sandbox, atau mencoba fallback dengan izin lebih longgar saat error. Parser juga menerima event JSONL terakhir tanpa newline dan tidak menganggap pesan progress sebagai laporan berhasil jika turn berakhir gagal.
+Output menunjukkan versi/executable, akun Windows, lokasi Codex home, model, dan backend pilihan. Periksa kesesuaiannya dengan terminal login. Validasi parser memakai `app-server --print-startup-config` dengan CODEX_HOME sementara, sehingga tidak menguji credential store ataupun seluruh konfigurasi sesi aktual. Keberhasilan tahap ini bukan bukti sandbox/model bekerja.
 
-Setelah memperbarui source Controller dan Agent, jalankan `pnpm build` pada kedua mesin dan restart kedua proses. Perbaikan ini tidak memerlukan migrasi database atau menjalankan ulang `setup:project`; pertahankan registry lokal dan data directory yang sama.
+3. Bila sandbox elevated belum diprovisioning, siapkan sekali pada RDP. Dari PowerShell **Run as administrator**, dengan identitas/home yang dipakai Agent:
+
+```powershell
+$agentIdentity = whoami
+$agentCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+codex.cmd sandbox setup --elevated --user $agentIdentity --codex-home $agentCodexHome
+```
+
+Jika terminal administrator menggunakan akun berbeda, isi kedua variabel dengan identitas dan home akun Agent yang sebenarnya. Setup resmi ini dapat membuat akun sandbox lokal, mengatur firewall/hak logon, dan menyimpan pilihan backend. Aplikasi tidak menjalankannya otomatis. Penolakan oleh policy perangkat perlu diperbaiki pada perangkat tersebut, bukan dengan menonaktifkan sandbox.
+
+4. Kembali ke terminal identitas Agent, jalankan canary tanpa model:
+
+```powershell
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm.cmd analysis:sandbox-check
+```
+
+Canary membuat fixture sementara pada folder analysis Agent (atau temporary OS bila data directory tidak disetel). Sukses hanya jika baca workspace berhasil, tulis workspace ditolak, dan baca satu file canary di luar workspace ditolak. Tidak membaca source proyek atau melakukan request jaringan/model. Network tetap disetel disabled; konektivitas tidak diuji canary ini. Fixture dibersihkan setelah selesai. Hasil ini menguji tiga operasi tersebut, bukan seluruh batas keamanan OS.
+
+Perintah `codex sandbox` tidak menyediakan `--ignore-user-config`, sehingga tahap canary memakai Codex home aktual, override permission/backend yang sama, dan `--include-managed-config`. Konfigurasi lokal lain dapat memengaruhinya; hasilnya adalah prasyarat diagnostik, bukan pengganti uji runtime. Jangan lanjut bila `SANDBOX_CANARY_FAILED`. Error `1385` mengarah ke hak logon akun sandbox; periksa konfigurasi Windows dan log lokal `.sandbox/sandbox.log`. Jangan kirim log mentah yang mengandung informasi privat.
+
+5. Restart Controller dan Agent sekali setelah build. Jalankan **Periksa akun**, lalu **Uji Codex** di dashboard. Uji mengirim satu prompt tetap `OK` tanpa source proyek dan memakai kuota akun. Jika gagal, kategori baru menentukan apakah perlu memeriksa model/akun, koneksi, ACL, provisioning, atau policy. Akun tetap dapat terhubung walau readiness belum siap.
+6. Setelah uji model berhasil, kirim `/codex bot-check/api jelaskan route service check berdasarkan file source yang tersedia, tanpa mengubah kode`. Agent hanya menyertakan `analysis.sourceFiles` yang diizinkan; menyebut folder `app` tidak otomatis memberi akses seluruh folder.
+
+Investigasi tetap read-only, ephemeral, approval `never`, serta tidak mempunyai fallback izin yang lebih luas. Kode ini belum mengaktifkan edit/deploy. Keberhasilan Windows nyata harus dikonfirmasi dari hasil langkah di atas, bukan dari unit test Mac.
 
 ## Validasi perubahan
 

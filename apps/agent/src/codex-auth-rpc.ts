@@ -3,9 +3,10 @@ import { StringDecoder } from 'node:string_decoder';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveCodexExecutable } from './codex-usage.js';
-import { analysisEnvironment } from './analysis.js';
+import { analysisEnvironment } from './codex-execution.js';
 import { NativeProcessInspector,sameProcess,descendants,type ProcessInspector } from './processes.js';
 import type { ProcessIdentity } from './ledger.js';
+import { classifyAnalysisFailure } from './analysis-diagnostics.js';
 import type { CodexAuthProgress } from '@remote/protocol';
 
 export class AuthRpcError extends Error {constructor(readonly code:NonNullable<CodexAuthProgress['code']>){super(code);}}
@@ -15,7 +16,11 @@ export function authError(error:unknown):CodexAuthProgress['code']{
 }
 function providerError(value:unknown):AuthRpcError{
  const raw=typeof value==='string'?value:JSON.stringify(value??{});
- const code=/device.*(?:disabled|not enabled|not allowed|unavailable)|enable.*device/i.test(raw)?'DEVICE_LOGIN_UNAVAILABLE':/unknown variant|method not found|unsupported|experimental|invalid params/i.test(raw)?'UNSUPPORTED':/quota|rate.?limit|429/i.test(raw)?'RATE_LIMIT':/unauthorized|401|not authenticated|login required/i.test(raw)?'NOT_AUTHENTICATED':/config|unknown field|unexpected argument/i.test(raw)?'CONFIGURATION':/network|connection|stream disconnected|dns|timed out/i.test(raw)?'NETWORK':/policy|permission|403|access denied/i.test(raw)?'POLICY':'RPC_FAILED';
+ if (/device.*(?:disabled|not enabled|not allowed|unavailable)|enable.*device/i.test(raw)) return new AuthRpcError('DEVICE_LOGIN_UNAVAILABLE');
+ if (/unknown variant|method not found|unsupported|experimental|invalid params/i.test(raw)) return new AuthRpcError('UNSUPPORTED');
+ const { reason } = classifyAnalysisFailure({ exitCode: 1, diagnostics: raw });
+ const code: NonNullable<CodexAuthProgress['code']> = reason === 'AUTHENTICATION' ? 'NOT_AUTHENTICATED'
+   : ['RATE_LIMIT','CONFIGURATION','NETWORK','POLICY','SANDBOX_SETUP','SANDBOX_UNSUPPORTED','FILESYSTEM_ACCESS','UPSTREAM_DENIED','MODEL_UNAVAILABLE','TLS'].includes(reason) ? reason as NonNullable<CodexAuthProgress['code']> : 'RPC_FAILED';
  return new AuthRpcError(code);
 }
 export interface AuthSession {

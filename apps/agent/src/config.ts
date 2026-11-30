@@ -1,8 +1,10 @@
 import { agentIdSchema, agentTokenSchema, controllerUrlSchema } from '@remote/protocol';
 import { z } from 'zod';
 import path from 'node:path';
+import { codexExecutionConfigSchema } from './codex-execution.js';
 
 export const agentConfigSchema = z.object({
+  ...codexExecutionConfigSchema.shape,
   AGENT_ID: agentIdSchema,
   AGENT_TOKEN: agentTokenSchema,
   CONTROLLER_URL: controllerUrlSchema,

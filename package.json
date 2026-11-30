@@ -21,6 +21,7 @@
     "worker:inspect": "pnpm --filter @remote/protocol build && node --import tsx scripts/inspect-worker.ts",
     "tasks:resolve": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-task.ts",
     "poc:usage": "pnpm --filter @remote/protocol build && node --import tsx scripts/usage-poc.ts",
+    "analysis:sandbox-check": "pnpm --filter @remote/protocol build && node --import tsx scripts/analysis-sandbox-check.ts",
     "analysis:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/analysis-config-check.ts",
     "codex:auth-check": "pnpm --filter @remote/protocol build && node --import tsx scripts/codex-auth-check.ts",
     "codex:auth-resolve": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-codex-auth.ts",

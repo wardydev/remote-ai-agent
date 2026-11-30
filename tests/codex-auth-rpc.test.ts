@@ -56,16 +56,22 @@ describe('authentication RPC transport without touching credentials', () => {
   const f = fixture(); await f.rpc.start(f.journal); f.child.stderr.write(Buffer.alloc(1_048_577));
   await expect(f.rpc.request('account/read')).rejects.toMatchObject({ code: 'RPC_FAILED' }); await f.rpc.close();
  });
- it('uses a fixed model probe in an empty directory with matching credential storage', async () => {
+ it.each(['OK','UPSTREAM_DENIED','SANDBOX_UNSUPPORTED'])('uses a fixed probe and consumes JSONL error events: %s', async (expected) => {
   const identity = { pid: 7124, parentPid: 1, createdAt: 'test-probe', executable: process.execPath };
   const child = Object.assign(new EventEmitter(), { pid: identity.pid, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
   let prompt = ''; let journaled = false;
   child.stdin.on('data', chunk => { expect(journaled).toBe(true); prompt += chunk.toString(); });
-  child.stdin.on('finish', () => { child.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'OK' } }) + '\n'); child.emit('close', 0); });
+  child.stdin.on('finish', () => {
+   child.stderr.write('sandbox: read-only\n');
+   const event = expected === 'OK' ? { type: 'item.completed', item: { type: 'agent_message', text: 'OK' } }
+    : { type: 'error', message: expected === 'UPSTREAM_DENIED' ? 'HTTP 403 private-secret' : 'restricted-token sandbox cannot enforce deny-read restrictions' };
+   // Final event without a newline must also be consumed.
+   child.stdout.write(JSON.stringify(event)); child.emit('close', expected === 'OK' ? 0 : 1);
+  });
   const launch = vi.fn(() => child);
   const result = await probeCodexModel({ executable: process.execPath, credentialStore: 'keyring', signal: new AbortController().signal, deadline: Date.now() + 2000,
    onIdentity: () => { journaled = true; }, inspector: { list: async () => [identity], stopTree: async () => {} }, launch: launch as unknown as typeof spawn });
-  expect(result).toBe('OK'); expect(prompt).toContain('Balas tepat OK');
+  expect(result).toBe(expected); expect(prompt).toContain('Balas tepat OK');
   const args = (launch.mock.calls as unknown as any[][])[0]![1] as string[];
   expect(args).toContain('cli_auth_credentials_store="keyring"'); expect(args).toContain('--ephemeral'); expect(args).toContain('--ignore-user-config');
  });
