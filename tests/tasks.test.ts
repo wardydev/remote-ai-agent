@@ -112,3 +112,25 @@ describe('MySQL transaction boundaries without a live server', () => {
     expect(terminal.connection.rollback).toHaveBeenCalledOnce();
   });
 });
+
+describe('voice execution contract and unknown diagnostics',()=>{
+ it('preserves voice provenance in persistence but strips it from the claimed Agent payload',async()=>{
+  const voiceId=randomUUID();const savedPayload={...payload,inputSource:'voice' as const,voiceMessageId:voiceId};
+  const row={id:example.id,actor_id:'123',agent_id:'rdp-01',payload_json:savedPayload,status:'queued',expires_at:example.expiresAt,sequence:0,notification_version:1};
+  const execute=vi.fn(async(sql:string)=>sql.includes('SELECT t.* FROM raa_tasks')?[[row]]:[[]]);
+  const connection={execute,beginTransaction:vi.fn(async()=>{}),commit:vi.fn(async()=>{}),rollback:vi.fn(async()=>{}),release:vi.fn()};
+  const store=new MySqlTaskStore({getConnection:async()=>connection} as unknown as Pool);
+  const claimed=await store.claim('rdp-01','secret','123');expect(claimed?.payload).toEqual(payload);expect(savedPayload.voiceMessageId).toBe(voiceId);expect(savedPayload.inputSource).toBe('voice');
+  expect(connection.commit).toHaveBeenCalledOnce();
+ });
+ it('sends a legacy-compatible task envelope even with a custom store returning voice metadata',async()=>{
+  const agents=new AgentRegistry();agents.observe('rdp-01',metrics);agents.setCapabilities('rdp-01',['script.control']);
+  const task:ScriptTask={id:example.id,actorId:'123',expiresAt:new Date(example.expiresAt).toISOString(),payload:{...payload,inputSource:'voice',voiceMessageId:randomUUID()}};
+  const store={recover:vi.fn(async()=>{}),uncertain:vi.fn(async()=>[]),claim:vi.fn(async()=>task)};
+  const send=vi.fn((_id:string,message:any)=>{
+   if(message.type==='task.execute')expect(Object.keys(message.payload.payload).sort()).toEqual(['action','projectId','scriptId','configRevision','lines'].sort());return true;
+  });
+  const service=new TaskService(store as unknown as TaskStore,agents,'rdp-01','secret',send,'123');await service.tick();
+  expect(send).toHaveBeenCalledWith('rdp-01',expect.objectContaining({type:'task.execute',payload:expect.objectContaining({id:task.id,payload})}));expect(task.payload.inputSource).toBe('voice');expect(store.recover).not.toHaveBeenCalledWith('rdp-01',true);
+ });
+});

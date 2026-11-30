@@ -1,3 +1,4 @@
+import { taskForAgent } from './task-wire.js';
 import { randomUUID } from 'node:crypto';
 import { stopPlan, taskPayloadSchema, type RegistrySnapshot, type TaskEventPayload, type TaskPayload } from '@remote/protocol';
 import type { AgentRegistry } from './agents.js';
@@ -9,10 +10,12 @@ export function formatTask(task: TaskRecord): string {
     ...(task.payload.plan ? [`Urutan stop: ${task.payload.plan.join(' → ')}`, ...(task.payload.action === 'restart' && task.payload.plan.length > 1 ? ['Start kembali: '+task.payload.scriptId+' saja.'] : [])] : []),
     ...(task.cancelRequested && !['cancelled','completed','failed'].includes(task.status) ? ['Pembatalan diminta; menunggu verifikasi Agent.'] : []),
     ...(task.status === 'awaiting_approval' ? [`Revisi: ${task.payload.configRevision.slice(0,12)}`, 'Approval single-use; tidak mengeksekusi tanpa persetujuan.'] : []),
+    ...(task.status==='unknown'&&!task.result?[task.sequence===0?'Diagnostik: NO_AGENT_EVENT. Belum ada event penerimaan/hasil Agent yang tercatat untuk task ini.':'Diagnostik: RESULT_PENDING. Hasil akhir Agent belum tercatat.','Task tidak diulang otomatis. Agent online hanya membuktikan koneksi; periksa versi/build dan log Agent.']:[]),
     ...(task.result ? [`Hasil: ${task.result.code}`, ...(task.result.processStatus ? [`Proses: ${task.result.processStatus}`] : []),
       ...(task.result.pid ? [`PID: ${task.result.pid}`] : []), ...(task.result.text ? [task.result.text] : [])] : []),
   ].join('\n').slice(0,4000);
 }
+export interface TaskInput { inputSource:'voice'; voiceMessageId:string }
 export class TaskService {
   private busy = false;
   private reconcileAt = 0;
@@ -25,7 +28,7 @@ export class TaskService {
   online(): boolean { return !!this.agents.list().find(agent => agent.id === this.agentId && agent.online && agent.capabilities?.includes('script.control')); }
   async register(value: RegistrySnapshot): Promise<void> { await this.store.registry(this.agentId,value); }
   async heartbeat(): Promise<void> { if (!this.closed) await this.store.heartbeat(this.agentId); }
-  async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number|string,prompt?: string): Promise<TaskRecord> {
+  async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number|string,prompt?: string,input?:TaskInput): Promise<TaskRecord> {
     if (this.allowedActor && actorId !== this.allowedActor) throw new Error('UNAUTHORIZED');
     if (!this.online()) throw new Error('AGENT_OFFLINE');
     if(action==='analyze'&&this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
@@ -33,10 +36,10 @@ export class TaskService {
     if (!registry?.projects.some(project => project.id === projectId && project.scripts.some(script => script.id === scriptId && script.enabled !== false))) throw new Error('UNKNOWN_SCRIPT');
     const project = registry.projects.find(project => project.id === projectId)!;
     if (action === 'analyze' && (!project.analysisEnabled || !prompt?.trim())) throw new Error('ANALYSIS_DISABLED');
-    const payload = taskPayloadSchema.parse({ action,projectId,scriptId,lines,configRevision: registry.configRevision,
+    const payload = taskPayloadSchema.parse({ ...input,action,projectId,scriptId,lines,configRevision: registry.configRevision,
       ...(['stop','restart'].includes(action) ? { plan: stopPlan(registry,projectId,scriptId) } : {}),
       ...(action === 'analyze' ? { prompt: prompt!.trim() } : {}) });
-    return this.store.create(actorId,this.agentId,payload,`telegram:${actorId}:${updateId}`);
+    return this.store.create(actorId,this.agentId,payload,`telegram:${actorId}:${input?.voiceMessageId ? "voice:"+input.voiceMessageId : updateId}`);
   }
   async approve(id: string, actor: string, accept: boolean): Promise<TaskRecord | undefined> {
     if (this.allowedActor && actor !== this.allowedActor) return;
@@ -62,7 +65,7 @@ export class TaskService {
       const task = await this.store.claim(this.agentId,this.secret,this.allowedActor);
       // Persist dispatched before network I/O. A lost send is unknown; never
       // replay task.execute merely because no acknowledgement arrived.
-      if (task && (this.closed || !this.send(this.agentId,this.message('task.execute',task)))) await this.disconnect();
+      if (task && (this.closed || !this.send(this.agentId,this.message('task.execute',taskForAgent(task))))) await this.disconnect();
     } finally { this.busy = false; }
   }
   async close(): Promise<void> {

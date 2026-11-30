@@ -226,3 +226,16 @@ describe('safe Codex diagnostics',() => {
     expect(analysisFailure({ exitCode: 1,diagnostics: 'unknown field `secret123456789`' }).text).not.toContain('secret123456789');
   });
 });
+
+describe('spoken matching context sent to the single intent model',()=>{
+ it('supplies current registered matches and the actual clarification question',async()=>{
+  const request=vi.fn(async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({decision:'clarify',action:null,target:null})}}]})));
+  const provider=new DeepInfraIntent('test-key','model',request as typeof fetch);
+  const context={projectId:'bot-check',scripts:[{id:'api',role:'api'},{id:'multi-check',name:'Multi Check'}],clarification:{request:'multicek',answer:'jalankan',question:'Multi Check ingin dijalankan atau dicek statusnya?'}};
+  const response=await provider.classify('jalankan',context);expect(response.intent).toEqual({decision:'action',action:'start',target:'multi-check'});
+  const [,options]=request.mock.calls[0] as unknown as [string,RequestInit];const body=JSON.parse(String(options.body));
+  expect(body.messages[2].content).toBe(context.clarification.question);expect(body.messages[1].content).toBe('multicek');expect(body.messages[3].content).toBe('jalankan');expect(request).toHaveBeenCalledOnce();
+  await provider.classify('cek status multicek',{projectId:'bot-check',scripts:context.scripts});
+  const second=JSON.parse(String((request.mock.calls[1] as unknown as [string,RequestInit])[1].body));expect(second.messages[0].content).toContain('"matchedTargets":["multi-check"]');
+ });
+});

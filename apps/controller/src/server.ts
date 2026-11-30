@@ -141,7 +141,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
           else void tasks?.heartbeat().catch(() => app.log.warn('Agent heartbeat metadata could not be persisted'));
         }
       });
-      ws.on('close', () => {
+      ws.on('close', code => {
         clearTimeout(registrationTimeout);
         clearInterval(watchdog);
         if (sockets.get(agentId) === ws) {
@@ -150,7 +150,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
           codexAuth?.disconnect();
           usage.disconnect(agentId);
           void tasks?.disconnect().catch(() => app.log.error('Could not persist disconnected task state'));
-          app.log.info({ agentId }, 'Agent disconnected');
+          app.log.info({ agentId,code }, 'Agent disconnected');
         }
       });
     });

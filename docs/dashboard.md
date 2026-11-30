@@ -88,7 +88,7 @@ Daftar nama, ID, dan alias aktif dibaca ulang dari registry untuk setiap permint
 - Overview menampilkan project, jumlah Agent, observasi script yang berjalan, serta aktivitas task terbaru.
 - Agents menampilkan koneksi, metrics terakhir, dan tombol baca usage Codex.
 - Scripts menyediakan filter/search, detail proses, log, investigasi read-only, serta start/stop/restart.
-- Tasks menampilkan 10 task terakhir dan histori 30 permintaan registrasi terakhir. Stop/restart tetap membutuhkan approval single-use yang terikat target/revisi/urutan dependency.
+- Tasks menampilkan 10 task terakhir dan histori 30 permintaan registrasi terakhir. Start/stop/restart langsung masuk antrean untuk target yang jelas; revisi dan urutan dependency tetap diverifikasi. Approval script lama yang masih pending dibatalkan saat migration 5, bukan dijalankan otomatis.
 - Status script diperbarui dari observasi Agent sekitar 10 detik sekali; dashboard mengambil pembaruan sekitar 5 detik sekali selama tab terlihat. Data lebih tua dari 30 detik atau Agent offline diberi label `Data lama`. Status PID tidak membuktikan semua fungsi browser/login berhasil; gunakan periksa status terperinci untuk health API.
 
 Perubahan konfigurasi hanya bisa dilakukan ketika tidak ada task yang belum selesai/unknown pada Agent. Script lain yang sudah berjalan boleh tetap hidup saat menambahkan script baru; identitas/fingerprint prosesnya dipertahankan. Untuk mengedit atau menonaktifkan script yang didaftarkan melalui dashboard, hentikan script itu dahulu dan pastikan `stopped`. Dependency yang masih dipakai script aktif tidak dapat dinonaktifkan. Registrasi awal API/bot-login dikelola lokal; GUI dapat mengontrol prosesnya tetapi tidak mengganti konfigurasi executable awal tersebut.

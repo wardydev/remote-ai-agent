@@ -27,6 +27,8 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
       await pool.execute('DELETE a FROM raa_approvals a JOIN raa_tasks t ON t.id=a.task_id WHERE t.agent_id=?',[agentId]);
       await pool.execute('DELETE a FROM raa_audit_logs a JOIN raa_tasks t ON t.id=a.task_id WHERE t.agent_id=?',[agentId]);
       await pool.execute('DELETE a FROM raa_audit_logs a JOIN raa_codex_auth_operations o ON o.id=a.codex_auth_operation_id WHERE o.agent_id=?',[agentId]);
+      await pool.execute('DELETE FROM raa_ai_usage WHERE voice_message_id IN (SELECT id FROM raa_voice_messages WHERE agent_id=?)',[agentId]);
+      await pool.execute('DELETE FROM raa_voice_messages WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_codex_auth_operations WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_codex_auth_state WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_tasks WHERE agent_id=?',[agentId]);
@@ -54,18 +56,15 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
     expect(next).toBeDefined();
     await store.event(agentId,{ taskId: next!.id,eventId: randomUUID(),sequence: 1,status: 'completed',result: { code: 'ALREADY_RUNNING' } });
   });
-  it('consumes approval once, signs exactly that payload, and rejects actor mismatch/replay', async () => {
-    const request = await store.create(actor,agentId,{ ...payload,action: 'stop' },'test:' + randomUUID());
-    expect(request.status).toBe('awaiting_approval');
-    expect((await store.list(actor)).find(task => task.id === request.id)?.approvalId).toBe(request.approvalId);
-    expect(await store.approve(request.approvalId!,'999',true)).toBeUndefined();
-    const results = await Promise.all([store.approve(request.approvalId!,actor,true),store.approve(request.approvalId!,actor,true)]);
-    expect(results.filter(Boolean)).toHaveLength(1);
-    const dispatch = await store.claim(agentId,'test-secret');
-    expect(dispatch?.id).toBe(request.id);
-    expect(validApproval(dispatch!,'test-secret')).toBe(true);
-    expect(await store.approve(request.approvalId!,actor,true)).toBeUndefined();
-    await store.event(agentId,{ taskId: request.id,eventId: randomUUID(),sequence: 1,status: 'completed',result: { code: 'STOPPED' } });
+  it('queues stop/restart without approvals and retains owner scope', async () => {
+    for (const action of ['stop','restart'] as const) {
+      const request = await store.create(actor,agentId,{ ...payload,action },'test:' + randomUUID());
+      expect(request.status).toBe('queued');expect(request.approvalId).toBeUndefined();
+      expect(await store.get(request.id,'999')).toBeUndefined();
+      const dispatch=await store.claim(agentId,'test-secret');expect(dispatch?.id).toBe(request.id);expect(dispatch?.approval).toBeUndefined();
+      expect(validApproval(dispatch!,'test-secret')).toBe(true);
+      await store.event(agentId,{taskId:request.id,eventId:randomUUID(),sequence:1,status:'completed',result:{code:action==='stop'?'STOPPED':'STARTED'}});
+    }
   });
   it('expires queued work instead of dispatching it later', async () => {
     const request = await store.create(actor,agentId,payload,'test:' + randomUUID());
@@ -86,6 +85,17 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
     expect((await store.registryChanges(agentId,actor))[0]?.result?.code).toBe('INVALID_SCRIPT');
     const next = await store.create(actor,agentId,payload,'registry-released:'+randomUUID());expect(next.status).toBe('queued');
     await pool.execute('UPDATE raa_tasks SET expires_at=? WHERE id=?',[Date.now()-1,next.id]);await store.recover(agentId);
+  });
+  it('deduplicates voice input across stores and links the direct task transactionally',async()=>{
+    const voice=store.voice;const updateId=Number.parseInt(randomUUID().replaceAll('-','').slice(0,12),16);
+    const input={updateId,actorId:actor,agentId,chatId:actor,messageId:77,duration:1};
+    const id=await voice.receive(input);expect(id).toBeDefined();expect(await new MySqlTaskStore(pool).voice.receive(input)).toBeUndefined();
+    await voice.transcribed(id!,'Jalankan dummy','openai/whisper-large-v3-turbo',640,1,.00001);
+    const request=await store.create(actor,agentId,{...payload,inputSource:'voice',voiceMessageId:id!},'voice:'+id);
+    expect(request.status).toBe('queued');expect((await store.create(actor,agentId,{...payload,inputSource:'voice',voiceMessageId:id!},'voice:'+id)).id).toBe(request.id);
+    const [rows]=await pool.query('SELECT task_id,status FROM raa_voice_messages WHERE id=?',[id]);expect(JSON.stringify(rows)).toContain(request.id);expect(JSON.stringify(rows)).toContain('routed');
+    await voice.recover(agentId);const [after]=await pool.query('SELECT status FROM raa_voice_messages WHERE id=?',[id]);expect(JSON.stringify(after)).toContain('routed');
+    await pool.execute('UPDATE raa_tasks SET expires_at=? WHERE id=?',[Date.now()-1,request.id]);await store.recover(agentId);
   });
   it('reserves account operations, persists ordered results, and never replays a dispatched login',async()=>{
     const auth=store.auth;const command={id:randomUUID(),actorId:actor,action:'connect' as const,expiresAt:new Date(Date.now()+600000).toISOString()};

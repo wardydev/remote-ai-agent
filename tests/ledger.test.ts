@@ -22,7 +22,8 @@ describe('approval and task state safety', () => {
     expect(validApproval({ ...request,actorId: '456' },key)).toBe(false);
     expect(validApproval({ ...request,payload: { ...request.payload,configRevision: 'b'.repeat(64) } },key)).toBe(false);
     expect(validApproval(request,key,Date.parse(request.expiresAt))).toBe(false);
-    expect(validApproval(task('stop'),key)).toBe(false);
+    expect(validApproval(task('stop'),key)).toBe(true);
+    expect(validApproval(task('restart'),key)).toBe(true);
     expect(payloadHash(request.payload)).not.toBe(payloadHash({ ...request.payload,action: 'restart' }));
   });
   it('keeps terminal outcomes immutable and allows reconciliation from unknown', () => {

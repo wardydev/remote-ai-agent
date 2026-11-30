@@ -1,3 +1,5 @@
+> Untuk kemampuan voice terkini, lihat [panduan voice](voice.md). Start/stop/restart script terdaftar kini langsung diproses jika target jelas. Bagian berikut menjelaskan aktivasi Telegram awal.
+
 # Telegram dan `/usage`
 
 Implementasi read-only untuk `/help`, `/agents`, `/status`, dan `/usage [agent-id]`. Owner ditentukan oleh numeric Telegram user ID dan hanya private chat yang diproses. Command mutasi worker, voice, coding, serta durable task/history belum termasuk tahap ini.

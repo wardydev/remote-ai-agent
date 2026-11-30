@@ -11,7 +11,9 @@ export const taskPayloadSchema = z.object({
   configRevision: z.string().regex(/^[a-f0-9]{64}$/), lines: z.number().int().min(1).max(100).default(50),
   plan: z.array(resourceId).min(1).max(16).optional(),
   prompt: z.string().min(1).max(2000).optional(),
-}).strict();
+  inputSource: z.literal('voice').optional(),
+  voiceMessageId: z.string().uuid().optional(),
+}).strict().refine(value => !!value.voiceMessageId === (value.inputSource === 'voice'), 'Voice source and message ID must be paired');
 export type TaskPayload = z.infer<typeof taskPayloadSchema>;
 export const approvalProofSchema = z.object({
   id: z.string().uuid(), expiresAt: z.string().datetime(), signature: z.string().regex(/^[a-f0-9]{64}$/),
@@ -49,10 +51,13 @@ export const registrySnapshotSchema = z.object({
 }).strict();
 export type RegistrySnapshot = z.infer<typeof registrySnapshotSchema>;
 export function mutating(action: TaskPayload['action']): boolean { return ['start', 'stop', 'restart'].includes(action); }
-export function needsApproval(action: TaskPayload['action']): boolean { return action === 'stop' || action === 'restart'; }
+// Owner-approved policy: registered script control executes without confirmation.
+// Keep the legacy approval helpers for existing history and signed old tasks.
+export function needsApproval(_action: TaskPayload['action']): boolean { return false; }
 export function payloadHash(payload: TaskPayload): string {
   const values: unknown[] = [payload.action, payload.projectId, payload.scriptId, payload.configRevision, payload.lines];
   if (payload.plan || payload.prompt) values.push(payload.plan ?? null,payload.prompt ?? null);
+  if (payload.inputSource || payload.voiceMessageId) values.push(payload.inputSource ?? null,payload.voiceMessageId ?? null);
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }
 export function stopPlan(registry: RegistrySnapshot, projectId: string, scriptId: string): string[] {
@@ -73,7 +78,7 @@ export function approvalSignature(task: ScriptTask, secret: string): string {
     payloadHash(task.payload), task.approval?.id, task.approval?.expiresAt])).digest('hex');
 }
 export function validApproval(task: ScriptTask, secret: string, now = Date.now()): boolean {
-  if (!needsApproval(task.payload.action)) return true;
+  if (!task.approval) return !needsApproval(task.payload.action);
   if (!task.approval || Date.parse(task.approval.expiresAt) <= now || Date.parse(task.expiresAt) <= now
     || Date.parse(task.approval.expiresAt) > Date.parse(task.expiresAt)) return false;
   return timingSafeEqual(Buffer.from(task.approval.signature, 'hex'), Buffer.from(approvalSignature(task, secret), 'hex'));

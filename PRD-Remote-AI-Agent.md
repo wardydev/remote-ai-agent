@@ -116,9 +116,9 @@ Modular monolith per aplikasi; ports/adapters untuk provider dan transport; feat
 3. Simpan transcript sesuai retention policy; tampilkan kepada owner.
 4. Direct command parser → explicit agent routing → session resolution → LLM intent jika diperlukan.
 5. Validate structured intent menggunakan Zod, resolve target dari registry, evaluate policy.
-6. Clarify jika target/intent ambigu; approval jika dibutuhkan; persist dan dispatch task.
+6. Clarify jika target/intent ambigu; bawa konteks antar-voice maupun voice/teks dengan TTL, scope owner/project/revisi, dan pertanyaan yang menyebut bagian yang belum jelas; approval jika dibutuhkan; persist dan dispatch task.
 
-Default voice limit 300 detik dan maksimum 20 MB (batas download Bot API standar, perlu verifikasi saat implementasi). Gunakan FFmpeg hanya jika format OGG/Opus tidak diterima provider; batasi resource dan durasi decoding. Jangan mengirim URL Telegram yang mengandung bot token ke provider.
+Default voice limit 300 detik dan maksimum 20.000.000 byte. Batas download Bot API standar 20 MB diverifikasi pada dokumentasi Telegram saat implementasi. Audio dinormalisasi ke PCM WAV mono 16 kHz sebelum upload karena dokumentasi DeepInfra mencantumkan WAV/MP3. Converter: FFmpeg pada Controller, dengan decoder OGG/Opus dan executable yang dapat dikonfigurasi. Tidak diperlukan FFmpeg pada Agent RDP. Batasi byte download, ukuran hasil decode, durasi aktual, dan waktu proses. Jangan mengirim URL Telegram yang mengandung bot token ke provider.
 
 ### 5.2 Provider configuration
 
@@ -154,8 +154,8 @@ Intent model tidak memiliki akses shell, tools eksekusi, credential, source code
 | Intent | Text | Voice |
 |---|---|---|
 | server.status, project.list, script.list/status/logs | Direct | Direct |
-| script.start | Direct jika allowlisted dan target jelas | Confirm |
-| script.stop, script.restart | Confirm | Confirm |
+| script.start | Direct jika allowlisted, tindakan dan target jelas | Direct jika allowlisted, tindakan dan target jelas |
+| script.stop, script.restart | Direct jika allowlisted, tindakan dan target jelas | Direct jika allowlisted, tindakan dan target jelas |
 | codex.analyze | Read-only direct | Read-only direct |
 | codex.edit, codex.test (side effects) | Confirm | Confirm |
 | codex.resume | Re-evaluate scope and action | Re-evaluate scope and action |
@@ -163,7 +163,9 @@ Intent model tidak memiliki akses shell, tools eksekusi, credential, source code
 | unknown | Clarify | Clarify |
 | production.deploy, arbitrary.shell | Deny MVP | Deny MVP |
 
-Approval menampilkan transcript (jika voice), action, agent, project, target, mode, dan expiry. Callback hanya valid untuk owner dan payload yang sama. Approval tidak boleh digunakan ulang. Read-only diagnostics tidak boleh menjalankan command yang mengubah state. Ambiguous atau negated instructions tidak boleh diterjemahkan menjadi mutating action.
+Kebijakan owner diperbarui: start, stop, dan restart script tidak memakai approval, baik teks maupun voice. Transkripsi voice ditampilkan sebelum routing; target ambigu meminta klarifikasi, dan negasi dipertahankan. Nama/alias registry dinormalisasi untuk variasi spasi/tanda hubung dan check/cek; nama saja tidak mengotorisasi aksi. Klarifikasi dapat dilanjutkan melalui voice maupun teks, dengan satu intent LLM dan validasi deterministik. Stop/restart API tetap mengikuti urutan dependants yang diverifikasi Agent.
+
+Untuk aksi lain yang memang memerlukan approval, approval menampilkan transcript (jika voice), action, agent, project, target, mode, dan expiry. Callback hanya valid untuk owner dan payload yang sama. Approval tidak boleh digunakan ulang. Read-only diagnostics tidak boleh menjalankan command yang mengubah state. Ambiguous atau negated instructions tidak boleh diterjemahkan menjadi mutating action.
 
 ## 7. End-to-end execution flows
 
@@ -323,7 +325,7 @@ stateDiagram-v2
   unknown --> cancelled: reconciled
 ```
 
-Terminal states immutable kecuali administrative correction audited. Unknown bukan failed. Jangan auto-retry mutating tasks dengan outcome unknown. Queued tasks memiliki TTL; offline requests mutating tidak boleh diam-diam dieksekusi setelah reconnect tanpa valid approval. Local ledger persist task sebelum side effect; per-script lock dan process identity (PID + creation time + executable) mencegah duplicate start. Exactly-once execution tidak dijanjikan; crash antara spawn dan persistence membutuhkan reconciliation. Cancellation hanya dilaporkan sukses setelah diverifikasi; perubahan file yang sudah terjadi tidak otomatis dibatalkan.
+Terminal states immutable kecuali administrative correction audited. Unknown bukan failed. Jangan auto-retry mutating tasks dengan outcome unknown. Queued tasks memiliki TTL; permintaan mutasi baru saat Agent offline ditolak; task yang sudah diterima hanya boleh didispatch selama TTL dan revisi registry masih valid. Tidak ada replay otomatis untuk outcome unknown. Local ledger persist task sebelum side effect; per-script lock dan process identity (PID + creation time + executable) mencegah duplicate start. Exactly-once execution tidak dijanjikan; crash antara spawn dan persistence membutuhkan reconciliation. Cancellation hanya dilaporkan sukses setelah diverifikasi; perubahan file yang sudah terjadi tidak otomatis dibatalkan.
 
 ## 11. Data architecture
 
@@ -336,6 +338,7 @@ MySQL 8.4 LTS, InnoDB, utf8mb4, UTC timestamps. Drizzle ORM + mysql2. Migrations
 | projects | id, agent_id FK, external_id, config_revision; UNIQUE(agent_id, external_id) |
 | scripts | id, project_id FK, external_id, type, config_revision; UNIQUE(project_id, external_id) |
 | conversations | id, user_id FK, agent_id, project_id, active_session_id |
+| voice_messages | UUID, telegram_update_id UNIQUE, actor/agent/chat/message IDs, status, transcript tersanitasi, duration_seconds, byte_length, model, task_id, code, timestamps |
 | messages | id, conversation_id FK, telegram_update_id UNIQUE (incoming), type, transcript/text, created_at |
 | tasks | id, actor_id, agent_id, intent, payload_json, status, idempotency_key UNIQUE, expires_at, lease_until, result_json |
 | task_events | id, task_id FK, event_id UNIQUE, sequence, type, sanitized_payload, created_at |
@@ -481,6 +484,8 @@ Security tests, failure injection, backups/restore, restart/reboot tests, audit,
 | Unauthorized Telegram sender | Reject before AI/download/execution |
 | Agent credential revoked | Connection denied/disconnected |
 | Voice says “jangan restart worker 3” | No restart |
+| Clear voice/text start, stop or restart for registered target | Queued directly without approval |
+| Controller restarts after voice download/STT | Pending input interrupted, audio cleanup, no blind execution replay |
 | Ambiguous worker or session | Clarification, no task dispatch |
 | DeepInfra unavailable | Direct commands work; voice/intent fail safely |
 | Duplicate Telegram update or task | No duplicate side effect |

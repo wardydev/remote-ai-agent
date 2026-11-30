@@ -61,7 +61,7 @@ describe('registered script supervisor with simulated OS process inspection', ()
     const options = f.launch.mock.calls[0] as unknown as [string,string[],{ shell: boolean; env: NodeJS.ProcessEnv }];
     expect(options[2].shell).toBe(false);
   });
-  it('rejects expired, changed-registry, and unapproved stop requests without side effects', async () => {
+  it('rejects expired and changed-registry requests while accepting a clear unsigned stop', async () => {
     const f = fixture();
     const expired = { ...f.task(),expiresAt: new Date(Date.now()-1000).toISOString() };
     const changed = f.task(); changed.payload.configRevision = 'f'.repeat(64);
@@ -70,19 +70,19 @@ describe('registered script supervisor with simulated OS process inspection', ()
     expect(f.launch).not.toHaveBeenCalled(); expect(f.inspector.stopTree).not.toHaveBeenCalled();
     expect(f.ledger.get(expired.id)?.result?.code).toBe('EXPIRED');
     expect(f.ledger.get(changed.id)?.result?.code).toBe('CONFIG_CHANGED');
-    expect(f.ledger.get(noApproval.id)?.result?.code).toBe('POLICY_DENIED');
+    expect(f.ledger.get(noApproval.id)?.result?.code).toBe('NOT_RUNNING');
   });
-  it('stops verified process trees only after approval and captures descendant identities', async () => {
+  it('stops verified process trees without approval and captures descendant identities', async () => {
     const f = fixture(); await f.supervisor.execute(f.task());
     const child = { ...f.identity,pid: 23456,parentPid: f.identity.pid,createdAt: 'child' };
     f.setRunning([f.identity,child]);
-    const stop = f.task('stop'); await f.supervisor.execute(stop);
+    const stop = f.task('stop',false); await f.supervisor.execute(stop);
     expect(f.inspector.stopTree).toHaveBeenCalledWith(f.identity,[child]);
     expect(f.ledger.get(stop.id)?.result?.processStatus).toBe('stopped');
   });
-  it('does not start again if approval expires after the stop phase of restart', async () => {
+  it('does not start again if task expires after the stop phase of restart', async () => {
     const f = fixture(); await f.supervisor.execute(f.task());
-    const request = f.task('restart');
+    const request = f.task('restart',false);
     f.inspector.stopTree.mockImplementation(async () => {
       f.setRunning([]);
       vi.spyOn(Date,'now').mockReturnValue(Date.parse(request.expiresAt)+1);
@@ -96,7 +96,7 @@ describe('registered script supervisor with simulated OS process inspection', ()
   it('does not kill a reused PID or duplicate an uncertain process', async () => {
     const f = fixture(); await f.supervisor.execute(f.task());
     f.setRunning([{ ...f.identity,createdAt: 'reused-pid' }]);
-    const stop = f.task('stop'); await f.supervisor.execute(stop);
+    const stop = f.task('stop',false); await f.supervisor.execute(stop);
     expect(f.inspector.stopTree).not.toHaveBeenCalled();
     expect(f.ledger.get(stop.id)?.status).toBe('unknown');
     await f.supervisor.execute(f.task());

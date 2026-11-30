@@ -1,6 +1,8 @@
+> Pembaruan kebijakan: sejak migration 5, start/stop/restart script tidak memerlukan approval. Teks dan voice memakai antrean langsung untuk tindakan/target yang jelas; owner, registry, dependency, TTL dan verifikasi proses tetap berlaku. Bagian bukti pengujian lama di bawah merupakan catatan historis. Lihat [voice](voice.md) untuk aktivasi terkini.
+
 # Durable task dan worker dummy
 
-Tahap ini menambahkan antrean MySQL, ledger SQLite lokal, registry script, approval stop/restart, supervisor proses, dan command Telegram. Worker produksi, voice, coding via Telegram, serta remote self-update tidak diaktifkan.
+Tahap ini menambahkan antrean MySQL, ledger SQLite lokal, registry script, kontrol proses langsung, supervisor proses, dan command Telegram. Voice memiliki aktivasi terpisah; coding via Telegram dan remote self-update belum diaktifkan.
 
 ## Status implementasi dan aktivasi
 
@@ -96,13 +98,13 @@ Kirim dari private chat owner dengan jeda setidaknya satu detik:
 
 - `/scripts`: registry terakhir; online/unreachable. Dengan target, meminta status proses aktual melalui durable task.
 - `/run`: start script allowlisted; proses yang terverifikasi masih berjalan menghasilkan `ALREADY_RUNNING`, bukan spawn baru.
-- `/stop` dan `/restart`: menampilkan target, action, revisi config, expiry, serta tombol Approve/Reject. Approval hanya owner, single-use, terikat payload dan task.
+- `/stop` dan `/restart`: langsung membuat task queued untuk target eksplisit. Rencana stop dependants diverifikasi terhadap registry; tidak ada tombol approval.
 - `/logs`: 1–100 baris, dibatasi panjangnya dan disanitasi sebelum dikirim/disimpan pada task pusat.
 - `/tasks`: sepuluh task terakhir milik owner; dengan UUID menampilkan detail hasil.
 
 Task start selesai ketika proses terverifikasi berjalan. Worker terus hidup setelah task start completed. Status worker diperiksa terpisah melalui `/scripts <target>`.
 
-Task memiliki TTL 120 detik. Permintaan baru ketika Agent offline ditolak. Task queued yang pernah diterima saat online hanya dapat didispatch selama masih valid; approval stop/restart juga harus masih valid. Lease acknowledgement 20 detik; task running yang tidak memberikan hasil dalam 180 detik menjadi unknown untuk rekonsiliasi.
+Task memiliki TTL 120 detik. Permintaan baru ketika Agent offline ditolak. Task queued yang pernah diterima saat online hanya dapat didispatch selama masih valid. Start/stop/restart tidak membutuhkan approval. Lease acknowledgement 20 detik; task running yang tidak memberikan hasil dalam 180 detik menjadi unknown untuk rekonsiliasi.
 
 Progress/hasil mengedit pesan task yang sama. Pointer pesan dan versi notifikasi disimpan di MySQL; kegagalan delivery tidak mengubah outcome task. Jika acknowledgement pesan awal gagal, gunakan `/tasks` sebelum mengirim instruksi baru.
 
@@ -173,9 +175,9 @@ Uji manual RDP:
 |---|---|
 | Run dummy dua kali | Satu PID, task kedua ALREADY_RUNNING |
 | Logs | Output dummy terlihat; credential test disanitasi |
-| Reject approval stop | Worker tetap berjalan |
+| Clear stop request | Proses milik Agent dihentikan langsung |
 | Approve stop | Root dan descendants terverifikasi berhenti |
-| Replay/expired approval | Tidak ada eksekusi baru |
+| Duplicate/expired script task | Tidak ada eksekusi baru |
 | Restart | PID baru setelah tree lama terverifikasi berhenti |
 | Restart Agent saat worker hidup | Worker tidak digandakan; identitas lama dapat diverifikasi |
 | Disconnect sebelum hasil ACK | Event dipulihkan, task tidak di-spawn ulang |

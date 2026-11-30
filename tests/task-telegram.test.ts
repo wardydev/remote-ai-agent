@@ -9,7 +9,7 @@ import type { IntentProvider } from '../apps/controller/src/intent.js';
 afterEach(() => vi.restoreAllMocks());
 
 function fixture(intent?: IntentProvider) {
-  const task: TaskRecord = { id: randomUUID(),actorId: '123',agentId: 'rdp-01',status: 'awaiting_approval',sequence: 0,version: 1,
+  const task: TaskRecord = { id: randomUUID(),actorId: '123',agentId: 'rdp-01',status: 'queued',sequence: 0,version: 1,
     expiresAt: Date.now()+120_000,approvalId: randomUUID(),payload: { action: 'stop',projectId: 'poc',scriptId: 'dummy',configRevision: 'a'.repeat(64),lines: 50 } };
   const service = { agentId: 'rdp-01',online: vi.fn(() => true),submit: vi.fn(async () => task),approve: vi.fn(async () => ({ ...task,status: 'queued' })),
     store: { notifyTarget: vi.fn(async () => {}),list: vi.fn(async () => [task]),get: vi.fn(async () => task),scripts: vi.fn(async () => ({ configRevision: 'a'.repeat(64),projects: [{ id: 'bot-check',name: 'Bot',analysisEnabled: true,scripts: [{ id: 'api',role: 'api',type: 'long-running' },{ id: 'bot-login',role: 'bot-login',type: 'long-running' }] }] })),cancel: vi.fn(async () => true),useProject: vi.fn(async () => {}) } };
@@ -42,10 +42,10 @@ function sequence(f: ReturnType<typeof fixture>) {
   };
 }
 describe('task Telegram commands with fake delivery', () => {
-  it('requests stop approval bound to a durable task and stores the delivery target', async () => {
+  it('queues stop immediately and stores the delivery target', async () => {
     const f = fixture(); await f.bot.handleUpdate(f.message('/stop poc/dummy'));
     expect(f.service.submit).toHaveBeenCalledWith('123','stop','poc','dummy',50,500);
-    expect(JSON.stringify(f.calls[0]?.payload.reply_markup)).toContain(`ap:${f.task.approvalId}:yes`);
+    expect(f.calls[0]?.payload.reply_markup).toBeUndefined();
     expect(f.service.store.notifyTarget).toHaveBeenCalledWith(f.task.id,'123','123',55);
   });
   it('does not route shell-like or malformed arguments to the task service', async () => {
@@ -86,7 +86,7 @@ describe('task Telegram commands with fake delivery', () => {
     const f = fixture({ classify }); const update = f.message('matikan projek'); if (update.message) delete update.message.entities;
     await f.bot.handleUpdate(update); await vi.waitFor(() => expect(f.service.submit).toHaveBeenCalled());
     expect(f.service.submit).toHaveBeenCalledWith('123','stop','bot-check','api',50,500,undefined);
-    expect(f.calls.some(call => String(JSON.stringify(call.payload.reply_markup)).includes('ap:'))).toBe(true);
+    expect(f.calls.some(call => String(JSON.stringify(call.payload.reply_markup)).includes('ap:'))).toBe(false);
   });
   it('does not schedule an ambiguous intent or accept natural language from a different user',async () => {
     const classify = vi.fn<IntentProvider['classify']>(async () => ({ intent: { decision: 'clarify',action: null,target: null } }));
@@ -111,7 +111,7 @@ describe('task Telegram commands with fake delivery', () => {
     await send('nyalakan'); expect(f.service.submit).not.toHaveBeenCalled();
     await send('project API');
     expect(f.service.submit).toHaveBeenCalledExactlyOnceWith('123','start','bot-check','api',50,1002,undefined);
-    expect(classify).toHaveBeenLastCalledWith('project API',expect.objectContaining({ clarification: { request: 'nyalakan',answer: 'project API' } }));
+    expect(classify).toHaveBeenLastCalledWith('project API',expect.objectContaining({ clarification: expect.objectContaining({ request: 'nyalakan',answer: 'project API',question:expect.stringContaining('Script mana') }) }));
   });
   it('resets after two unresolved clarifications and cancellation clears the saved request',async () => {
     const classify = vi.fn<IntentProvider['classify']>(async () => ({ intent: { decision: 'clarify',action: null,target: null } }));

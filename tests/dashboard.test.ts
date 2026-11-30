@@ -12,7 +12,7 @@ async function fixture(overrides:Record<string,string>={},auth?:TaskStore['auth'
  const records:TaskRecord[]=[];const changes:RegistryChangeRecord[]=[];
  const store={auth,recover:vi.fn(async()=>{}),heartbeat:vi.fn(async()=>{}),scripts:vi.fn(async()=>snapshot),registry:vi.fn(async()=>{}),list:vi.fn(async(actor:string)=>records.filter(task=>task.actorId===actor)),
   get:vi.fn(async(id:string,actor:string)=>records.find(task=>task.id===id&&task.actorId===actor)),uncertain:vi.fn(async()=>[]),claim:vi.fn(async()=>undefined),
-  create:vi.fn(async(actorId:string,agentId:string,payload:TaskPayload)=>{const task:TaskRecord={id:randomUUID(),actorId,agentId,payload,status:['stop','restart'].includes(payload.action)?'awaiting_approval':'queued',expiresAt:Date.now()+120000,version:1,sequence:0,approvalId:randomUUID()};records.push(task);return task;}),
+  create:vi.fn(async(actorId:string,agentId:string,payload:TaskPayload)=>{const task:TaskRecord={id:randomUUID(),actorId,agentId,payload,status:'queued',expiresAt:Date.now()+120000,version:1,sequence:0,approvalId:randomUUID()};records.push(task);return task;}),
   approve:vi.fn(async(id:string,actor:string,accept:boolean)=>{const task=records.find(task=>task.approvalId===id&&task.actorId===actor&&task.status==='awaiting_approval');if(!task)return;task.status=accept?'queued':'cancelled';return task;}),
   registryChanges:vi.fn(async()=>changes),createRegistryChange:vi.fn(async(_agent:string,request:RegistryChange)=>{const record:RegistryChangeRecord={request,status:'pending',createdAt:Date.now()};changes.push(record);return record;}),
   cancellations:vi.fn(async()=>[]),cancel:vi.fn(async()=>true),
@@ -55,9 +55,8 @@ describe('private dashboard API',()=>{
   const f=await fixture();for(let i=0;i<5;i++){const response=await f.app.inject({method:'POST',url:'/dashboard/api/login',headers:f.headers,payload:{password:'wrong-private-input'}});expect(response.statusCode).toBe(401);expect(response.body).not.toContain('wrong-private-input');}
   expect((await f.app.inject({method:'POST',url:'/dashboard/api/login',headers:f.headers,payload:{password}})).statusCode).toBe(429);
  });
- it('keeps stop/restart behind the existing single-use approval and actor scope',async()=>{
-  const f=await fixture();const cookie=await f.login();const response=await f.app.inject({method:'POST',url:'/dashboard/api/tasks',headers:{...f.headers,cookie},payload:{action:'stop',projectId:'bot-check',scriptId:'api',requestId:randomUUID()}});expect(response.statusCode).toBe(200);const task=response.json();expect(task.status).toBe('awaiting_approval');expect(task.payload.plan).toEqual(['api']);expect(f.store.create.mock.calls[0]?.[0]).toBe('123');
-  const approved=await f.app.inject({method:'POST',url:'/dashboard/api/approvals/'+task.approvalId,headers:{...f.headers,cookie},payload:{accept:true}});expect(approved.json().status).toBe('queued');expect((await f.app.inject({method:'POST',url:'/dashboard/api/approvals/'+task.approvalId,headers:{...f.headers,cookie},payload:{accept:true}})).statusCode).toBe(409);
+ it('queues stop directly with a validated plan and authenticated owner',async()=>{
+  const f=await fixture();const cookie=await f.login();const response=await f.app.inject({method:'POST',url:'/dashboard/api/tasks',headers:{...f.headers,cookie},payload:{action:'stop',projectId:'bot-check',scriptId:'api',requestId:randomUUID()}});expect(response.statusCode).toBe(200);const task=response.json();expect(task.status).toBe('queued');expect(task.payload.plan).toEqual(['api']);expect(f.store.create.mock.calls[0]?.[0]).toBe('123');expect(f.store.approve).not.toHaveBeenCalled();
  });
  it('rejects actor impersonation, disabled targets and shell-like fields',async()=>{
   const f=await fixture();const cookie=await f.login();const body={action:'start',projectId:'bot-check',scriptId:'api',requestId:randomUUID()};

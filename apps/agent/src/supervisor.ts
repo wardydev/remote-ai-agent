@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync } from 'node:fs';
-import { mutating, needsApproval, stopPlan, validApproval, type ScriptTask, type TaskResult } from '@remote/protocol';
+import { mutating, stopPlan, validApproval, type ScriptTask, type TaskResult } from '@remote/protocol';
 import { ExecutionLedger, type ProcessIdentity } from './ledger.js';
 import { ScriptRegistry } from './script-registry.js';
 import { descendants, NativeProcessInspector, sameProcess, type ProcessInspector } from './processes.js';
@@ -183,7 +183,7 @@ export class ScriptSupervisor {
       const observed = await this.status(key).catch((): TaskResult => ({ code: 'PROCESS_UNKNOWN', processStatus: 'unknown' }));
       if (task.task.payload.action === 'status') this.ledger.emit(id,observed.processStatus === 'unknown' ? 'unknown' : 'completed',observed);
       else if (['start','restart'].includes(task.task.payload.action) && observed.processStatus === 'running' && (task.task.payload.action === 'start' || managed?.taskId === id)) this.ledger.emit(id, 'completed', { ...observed, code: 'STARTED' });
-      else if (needsApproval(task.task.payload.action) && task.task.payload.action === 'stop' && this.ledger.process(key)?.status === 'stopped') this.ledger.emit(id, 'completed', { code: 'STOPPED', processStatus: 'stopped' });
+      else if (task.task.payload.action === 'stop' && this.ledger.process(key)?.status === 'stopped') this.ledger.emit(id, 'completed', { code: 'STOPPED', processStatus: 'stopped' });
       else if (!managed) this.ledger.emit(id,'failed',{ code: 'EXECUTION_FAILED',processStatus: 'stopped' });
       else this.ledger.emit(id, 'unknown', { code: 'PROCESS_UNKNOWN', processStatus: 'unknown',...(observed.text ? { text: observed.text } : {}) });
     }

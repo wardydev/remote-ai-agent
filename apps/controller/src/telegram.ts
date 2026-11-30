@@ -1,11 +1,12 @@
 import { agentIdSchema, isOwnerPrivateChat } from '@remote/protocol';
-import { Bot } from 'grammy';
+import { Bot,type Context } from 'grammy';
 import type { AgentRegistry } from './agents.js';
 import type { UsageService } from './usage.js';
 import { formatTime, formatUsage } from './usage-format.js';
 import { installTaskCommands } from './task-telegram.js';
 import type { TaskService } from './tasks.js';
 import type { IntentProvider } from './intent.js';
+import { VoiceRuntime,type VoiceOptions } from './voice.js';
 import { installAiCommands } from './ai-telegram.js';
 
 export const telegramCommands = [
@@ -16,19 +17,21 @@ export const telegramCommands = [
   { command: 'tasks', description: 'Histori dan status task' },
   { command: 'scripts', description: 'Registry dan status worker' },
   { command: 'run', description: 'Start script terdaftar' },
-  { command: 'stop', description: 'Stop script dengan approval' },
-  { command: 'restart', description: 'Restart script dengan approval' },
+  { command: 'stop', description: 'Stop script terdaftar' },
+  { command: 'restart', description: 'Restart script terdaftar' },
   { command: 'logs', description: 'Log script yang disanitasi' },
   { command: 'projects',description: 'Project terdaftar' },{ command: 'use',description: 'Pilih project aktif' },
   { command: 'codex',description: 'Investigasi kode/log read-only' },{ command: 'cancel',description: 'Batalkan investigasi Codex' },
+  { command: 'cancelvoice',description:'Batalkan transkripsi voice aktif' },
 ];
 
 export function createTelegramBot(token: string, ownerId: number, registry: AgentRegistry,
   usage: Pick<UsageService, 'read'>,
-  options: { defaultAgentId: string; timezone?: string; tasks?: TaskService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[] },
+  options: { defaultAgentId: string; timezone?: string; tasks?: TaskService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[];voice?:VoiceOptions },
 ) {
   const bot = new Bot(token);
   const recentUpdates = new Set<number>();
+  let voice:VoiceRuntime|undefined;
   let resetAiContext: ((actor: string) => void) | undefined;
   let nextAllowedAt = 0;
   bot.use(async (ctx, next) => {
@@ -37,15 +40,16 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
     recentUpdates.add(ctx.update.update_id);
     if (recentUpdates.size > 2_000) recentUpdates.delete(recentUpdates.values().next().value!);
     // Bounded in-memory throttling for Phase 0 read-only commands.
-    if (!ctx.callbackQuery) {
+    if (!ctx.callbackQuery && !ctx.message?.text?.startsWith('/cancelvoice')) {
       if (Date.now() < nextAllowedAt) return;
       nextAllowedAt = Date.now() + 1_000;
     }
+    if(ctx.message?.text&&!ctx.message.text.startsWith('/cancelvoice')&&voice?.cancel())resetAiContext?.(String(ctx.from!.id));
     if (ctx.message?.text?.startsWith('/')) resetAiContext?.(String(ctx.from!.id));
     await next();
   });
   bot.command(['start', 'help'], ctx => ctx.reply(
-    'Remote AI Agent\n/agents /status /usage\n/projects /use <project>\n/tasks [task-id]\n/scripts [project/script]\n/run project/script\n/stop project/script — approval\n/restart project/script — approval\n/logs project/script [1-100]\n/codex [project/script] <pertanyaan> atau @codex <pertanyaan>\n/cancel <task-id> — investigasi\nInstruksi bahasa alami tersedia jika intent AI aktif. API stop/restart menyertakan dependants pada approval. Voice dan edit kode belum aktif.',
+    'Remote AI Agent\n/agents /status /usage\n/projects /use <project>\n/tasks [task-id]\n/scripts [project/script]\n/run project/script\n/stop project/script\n/restart project/script\n/logs project/script [1-100]\n/codex [project/script] <pertanyaan> atau @codex <pertanyaan>\n/cancel <task-id> — investigasi\n/cancelvoice — batalkan transkripsi\nInstruksi bahasa alami tersedia jika intent AI aktif. Start/stop/restart langsung jika target jelas. Stop/restart API mencakup dependants. Voice tersedia jika modul aktif; edit kode belum aktif.',
   ));
   bot.command('agents', ctx => {
     const agents = registry.list();
@@ -75,9 +79,28 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
       .catch(() => console.error('Usage notification failed; raw error omitted.'));
   });
   installTaskCommands(bot,options.tasks);
-  resetAiContext = installAiCommands(bot,options);
+  bot.command('cancelvoice',ctx=>{const cancelled=voice?.cancel();router(String(ctx.from!.id));return ctx.reply(cancelled?'Pembatalan voice diminta. Task yang sudah dikirim tetap dapat dilihat di /tasks.':'Tidak ada audio voice aktif. Klarifikasi direset; task yang sudah dikirim tetap dapat dilihat di /tasks.');});
+  const systemInput=async(ctx:Context,text:string):Promise<boolean>=>{
+    const query=text.toLowerCase().replace(/[.!?]+$/,'').trim();
+    if(/^(?:cek|lihat|tampilkan)?\s*(?:usage|kuota|limit)(?: akun)? codex$/.test(query)){
+      await ctx.reply(formatUsage(await usage.read(options.defaultAgentId),options.timezone));return true;
+    }
+    if(/^(?:cek|lihat|tampilkan)?\s*status (?:rdp|windows|server|agent)$/.test(query)){
+      const agent=registry.list().find(value=>value.id===options.defaultAgentId);
+      await ctx.reply(agent?`${agent.id}: ${agent.online?'online':'unreachable — data terakhir'}\n${agent.metrics.platform} ${agent.metrics.release}\nRAM bebas ${(agent.metrics.freeMemoryBytes/1024**3).toFixed(1)} GiB\nTerakhir terlihat: ${formatTime(new Date(agent.lastSeenAt).toISOString(),options.timezone)}`:'Agent belum terhubung.');return true;
+    }
+    if(/^(?:lihat|tampilkan|cek)?\s*(?:daftar|list) (?:project|projek|script)$/.test(query)){
+      const data=await options.tasks?.store.scripts(options.defaultAgentId);
+      await ctx.reply(data?(query.endsWith('script')?data.projects.flatMap(p=>p.scripts.map(s=>`${p.id}/${s.id}${s.enabled===false?' — nonaktif':''}`)):data.projects.map(p=>`${p.id} — ${p.name}`)).join('\n').slice(0,4000):'Registry belum tersedia.');return true;
+    }
+    return false;
+  };
+  const router=installAiCommands(bot,{...options,systemInput});resetAiContext=router;
+  if(options.voice&&options.tasks)voice=new VoiceRuntime(token,options.tasks,router,options.voice,options.defaultProjectId);
+
+  bot.on('message:voice',ctx=>voice?voice.handle(ctx):ctx.reply('Voice belum aktif. Gunakan teks atau command pada /help.'));
   bot.on('message', ctx => ctx.reply('Gunakan /help untuk melihat command yang tersedia.'));
   // Never log the raw Telegram error: it may contain a token-bearing URL.
   bot.catch(() => console.error('Telegram request failed; credential and raw payload omitted.'));
-  return bot;
+  return Object.assign(bot,{closeInputs:async()=>{await Promise.all([voice?.close(),router.close()]);}});
 }

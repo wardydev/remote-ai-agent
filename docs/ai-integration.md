@@ -80,7 +80,7 @@ Kalimat “Nyalakan API projek bot-check saja, jangan jalankan bot login PHP” 
 
 Pertanyaan status sederhana melalui `/codex` atau `@codex`, misalnya “apakah saat ini projek bot check kita jalan?”, menjadwalkan task `status` untuk API tanpa memanggil model Codex. Penyebutan bot login/PHP memilih loop PHP. Untuk diagnosis kode/log gunakan pertanyaan seperti “@codex analisis kode dan log bot login, kenapa sering timeout?”. Target API yang disebutkan eksplisit pada pertanyaan memilih source API, bukan default PHP.
 
-Stop/restart tetap memerlukan tombol approval single-use. Approval API menampilkan urutan `bot-login → api` dan terikat pada urutan tersebut serta revisi registry. Bila stop PHP tidak terverifikasi, API tidak disentuh. Restart API menjalankan kembali API saja; PHP dijalankan terpisah setelah API siap. Start API tidak otomatis menyalakan PHP.
+Start/stop/restart langsung dijadwalkan jika tindakan dan target jelas, tanpa approval, baik teks maupun voice. Rencana stop API memuat urutan `bot-login → api` dan diverifikasi terhadap revisi registry oleh Agent. Bila stop PHP tidak terverifikasi, API tidak disentuh. Restart API menjalankan kembali API saja; PHP dijalankan terpisah setelah API siap. Start API tidak otomatis menyalakan PHP.
 
 Status membedakan PID milik Agent, HTTP API siap, dan waktu output terakhir. Kesehatan HTTP bukan bukti browser/login berhasil. Output sepi 15 menit hanya indikasi untuk diperiksa: sleep 120 detik atau cooldown 600 detik dapat normal. Monitoring ini tersedia lewat command/investigasi; belum ada klasifikasi error otomatis berkala atau notifikasi proaktif.
 

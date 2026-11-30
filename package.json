@@ -27,6 +27,8 @@
     "codex:auth-resolve-controller": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-codex-auth-controller.ts",
     "telegram:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/telegram-check.ts",
     "deepinfra:check": "node --import tsx scripts/deepinfra-check.ts",
+    "speech:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/speech-check.ts",
+    "voice:inspect": "pnpm --filter @remote/protocol build && node --import tsx scripts/inspect-voice-task.ts",
     "setup:local": "node --experimental-strip-types scripts/setup-local.ts",
     "dummy:worker": "node fixtures/dummy-worker/worker.mjs"
   },
