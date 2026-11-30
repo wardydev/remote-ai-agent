@@ -5,7 +5,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { analysisArguments, codexExecutionConfigSchema } from '../apps/agent/src/codex-execution.js';
 import { analysisFailure, classifyAnalysisFailure } from '../apps/agent/src/analysis-diagnostics.js';
-import { sandboxCanaryPassed, sandboxCanaryProgram } from '../apps/agent/src/sandbox-canary.js';
+import { sandboxDiagnostic } from '../apps/agent/src/sandbox-diagnostics.js';
+import { sandboxCanaryPassed, sandboxCanaryProgram, readSandboxCanary, canaryStartMarker, canaryResultMarker } from '../apps/agent/src/sandbox-canary.js';
 
 describe('Codex policy diagnostics', () => {
   it.each([
@@ -46,7 +47,7 @@ describe('Codex policy diagnostics', () => {
 
 describe('offline sandbox canary', () => {
   it('requires all three checks and refuses missing or malformed evidence', () => {
-    const success = JSON.stringify({ workspaceRead: true, workspaceWriteDenied: true, outsideReadDenied: true });
+    const success = canaryStartMarker+'\n'+canaryResultMarker+JSON.stringify({ workspaceRead: true, workspaceWriteDenied: true, outsideReadDenied: true });
     expect(sandboxCanaryPassed(success, false)).toBe(true);
     expect(sandboxCanaryPassed(success, true)).toBe(false);
     expect(sandboxCanaryPassed('{}', false)).toBe(false);
@@ -60,8 +61,54 @@ describe('offline sandbox canary', () => {
       let output = '';
       try { output = execFileSync(process.execPath, ['-e', sandboxCanaryProgram], { cwd: workspace, encoding: 'utf8', stdio: 'pipe' }); }
       catch (error) { output = String((error as { stdout: string }).stdout); }
-      expect(JSON.parse(output)).toEqual({ workspaceRead: true, workspaceWriteDenied: false, outsideReadDenied: false });
+      expect(readSandboxCanary(output)).toMatchObject({ started: true, completed: true, workspaceRead: true, workspaceWriteDenied: false, outsideReadDenied: false, operations: { workspaceRead: 'OK', workspaceWrite: 'OK', outsideRead: 'OK' } });
       expect(sandboxCanaryPassed(output, existsSync(path.join(workspace, 'write-test.txt')))).toBe(false);
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+
+describe('sanitized sandbox failure stages', () => {
+  const report = (checks: Record<string, unknown>) => `${canaryStartMarker}\r\n${canaryResultMarker}${JSON.stringify(checks)}\r\n`;
+  it('distinguishes an unobserved canary start from completed but failed boundaries', () => {
+    const beforeStart = sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 1, stderr: 'opaque private failure' });
+    expect(beforeStart).toMatchObject({ stage: 'CANARY_START_NOT_OBSERVED', canaryStarted: false, canaryCompleted: false,
+      checks: { workspaceRead: null, workspaceWriteDenied: null, outsideReadDenied: null }, stderrPresent: true });
+    const during = sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 1, stdout: canaryStartMarker+'\n' });
+    expect(during).toMatchObject({ stage: 'CANARY_EXECUTION', reason: 'CANARY_RESULT_MISSING' });
+    const boundary = sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 2, stdout: report({ workspaceRead: true, workspaceWriteDenied: true, outsideReadDenied: false,
+      operations: { workspaceRead: 'OK', workspaceWrite: 'EPERM', outsideRead: 'ENOENT' } }) });
+    expect(boundary).toMatchObject({ stage: 'BOUNDARY_CHECKS', reason: 'BOUNDARY_CHECK_FAILED', passed: false, operations: { outsideRead: 'ENOENT' } });
+  });
+  it('classifies known errors on stdout too, without disclosing arbitrary fields', () => {
+    const result = sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 1, stdout: 'failed to initialize sandbox: os error 1385 secret-a', stderr: 'secret-b' });
+    expect(result).toMatchObject({ reason: 'SANDBOX_SETUP', win32Code: 1385, stdoutPresent: true, stderrPresent: true });
+    expect(JSON.stringify(result)).not.toMatch(/secret-a|secret-b/);
+    expect(sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 1, stderr: 'SyntaxError: Invalid or unexpected token secret' })).toMatchObject({ reason: 'NODE_PROGRAM_ERROR' });
+    expect(sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 1, stdout: 'error: unexpected argument --private-secret' })).toMatchObject({ reason: 'CLI_ARGUMENTS_REJECTED' });
+  });
+  it('preserves spawn, timeout, and output-limit diagnostics', () => {
+    expect(sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', errorCode: 'ENOENT' })).toMatchObject({ reason: 'PROCESS_SPAWN_FAILED', errorCode: 'ENOENT' });
+    expect(sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', killed: true, signal: 'SIGTERM' })).toMatchObject({ reason: 'TIMEOUT_OR_TERMINATED', signal: 'SIGTERM' });
+    expect(sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', errorCode: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true })).toMatchObject({ reason: 'OUTPUT_LIMIT' });
+    expect(sandboxDiagnostic({ stage: 'FIXTURE_PREPARATION', errorCode: 'EACCES' })).toMatchObject({ stage: 'FIXTURE_PREPARATION', reason: 'FIXTURE_PREPARATION_FAILED', errorCode: 'EACCES' });
+  });
+  it('requires a complete single report, parent artifact absence and exit zero for success', () => {
+    const stdout = report({ workspaceRead: true, workspaceWriteDenied: true, outsideReadDenied: true });
+    expect(sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 0, stdout, wroteFile: false }).passed).toBe(true);
+    expect(sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 1, stdout, wroteFile: false }).passed).toBe(false);
+    expect(sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 0, stdout, wroteFile: true }).passed).toBe(false);
+    expect(sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 0, stdout, wroteFile: false, killed: true }).passed).toBe(false);
+    expect(sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', exitCode: 0, stdout }).passed).toBe(false);
+    expect(readSandboxCanary(stdout+stdout).completed).toBe(false);
+    expect(readSandboxCanary(canaryResultMarker+'{}').completed).toBe(false);
+    expect(readSandboxCanary(canaryStartMarker+'\n'+canaryResultMarker+'not-json').completed).toBe(false);
+  });
+  it('never echoes unexpected operation codes, properties, OS codes or signals', () => {
+    const stdout = report({ workspaceRead: false, workspaceWriteDenied: true, outsideReadDenied: true,
+      secret: 'private-token', operations: { workspaceRead: 'private-token', workspaceWrite: 'EPERM', outsideRead: 'EACCES' } });
+    const result = sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', stdout, exitCode: 2, errorCode: 'private-token', signal: 'private-token', stderr: 'os error 99999' });
+    expect(JSON.stringify(result)).not.toMatch(/private-token|99999/);
+    expect(result).toMatchObject({ errorCode: null, signal: null, win32Code: null, operations: { workspaceRead: 'UNKNOWN_ERROR' } });
   });
 });
