@@ -4,6 +4,8 @@ Controller lokal dan Agent Windows untuk kendali melalui Telegram. Implementasi 
 
 Dashboard privat untuk Agent, project, script, task, log, dan pendaftaran script dinamis tersedia di `/dashboard`. Ikuti [aktivasi dashboard](docs/dashboard.md) untuk migration 3, login, dan upgrade Agent sekali; penambahan script setelah aktivasi tidak memerlukan build/restart.
 
+Modul [Akun Codex](docs/codex-account.md) menambahkan login/ganti akun ChatGPT melalui tautan device-code yang dapat dibuka dari Mac, pemeriksaan akun, logout, dan uji model. Aktivasi pertama memerlukan migration 4 dan `CODEX_AUTH_ENABLED=true` pada Controller serta Agent; pergantian akun selanjutnya dilakukan dari dashboard.
+
 ## Yang sudah diimplementasikan
 
 - Monorepo TypeScript: Controller Fastify, Agent native Node.js, shared protocol Zod.

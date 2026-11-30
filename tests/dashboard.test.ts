@@ -6,11 +6,11 @@ import type { TaskStore,TaskRecord,RegistryChangeRecord } from '../apps/controll
 import type { RegistrySnapshot,RegistryChange,TaskPayload } from '../packages/protocol/src/index.js';
 const cleanup:Array<()=>Promise<unknown>>=[];afterEach(async()=>{vi.restoreAllMocks();for(const close of cleanup.splice(0).reverse())await close();});
 const password='fixture-dashboard-password-123';const origin='http://127.0.0.1:3000';
-async function fixture(overrides:Record<string,string>={}){
+async function fixture(overrides:Record<string,string>={},auth?:TaskStore['auth']){
  const config=controllerConfigSchema.parse({AGENT_ID:'rdp-01',AGENT_TOKEN:'a'.repeat(64),TASKS_ENABLED:'true',TELEGRAM_OWNER_ID:'123',DASHBOARD_ENABLED:'true',DASHBOARD_PASSWORD:password,LOG_LEVEL:'silent',...overrides});
  const snapshot:RegistrySnapshot={configRevision:'a'.repeat(64),projects:[{id:'bot-check',name:'Fixture project',runtimes:['node'],scripts:[{id:'api',role:'api',type:'long-running'}]}]};
  const records:TaskRecord[]=[];const changes:RegistryChangeRecord[]=[];
- const store={recover:vi.fn(async()=>{}),heartbeat:vi.fn(async()=>{}),scripts:vi.fn(async()=>snapshot),registry:vi.fn(async()=>{}),list:vi.fn(async(actor:string)=>records.filter(task=>task.actorId===actor)),
+ const store={auth,recover:vi.fn(async()=>{}),heartbeat:vi.fn(async()=>{}),scripts:vi.fn(async()=>snapshot),registry:vi.fn(async()=>{}),list:vi.fn(async(actor:string)=>records.filter(task=>task.actorId===actor)),
   get:vi.fn(async(id:string,actor:string)=>records.find(task=>task.id===id&&task.actorId===actor)),uncertain:vi.fn(async()=>[]),claim:vi.fn(async()=>undefined),
   create:vi.fn(async(actorId:string,agentId:string,payload:TaskPayload)=>{const task:TaskRecord={id:randomUUID(),actorId,agentId,payload,status:['stop','restart'].includes(payload.action)?'awaiting_approval':'queued',expiresAt:Date.now()+120000,version:1,sequence:0,approvalId:randomUUID()};records.push(task);return task;}),
   approve:vi.fn(async(id:string,actor:string,accept:boolean)=>{const task=records.find(task=>task.approvalId===id&&task.actorId===actor&&task.status==='awaiting_approval');if(!task)return;task.status=accept?'queued':'cancelled';return task;}),
@@ -24,6 +24,19 @@ async function fixture(overrides:Record<string,string>={}){
  return{...controller,store,records,changes,snapshot,headers,login};
 }
 describe('private dashboard API',()=>{
+ it('protects account management with login, origin checks, owner identity and switch confirmation',async()=>{
+  const auth={state:vi.fn(async()=>({})),operations:vi.fn(async()=>[]),create:vi.fn(async(_agent:string,command:unknown)=>({command,status:'pending'})),claim:vi.fn(async()=>undefined),cancel:vi.fn(async()=>true)} as unknown as NonNullable<TaskStore['auth']>;
+  const f=await fixture({CODEX_AUTH_ENABLED:'true'},auth);f.registry.setCapabilities('rdp-01',['codex.auth']);
+  const url='/dashboard/api/codex/auth';expect((await f.app.inject(url)).statusCode).toBe(401);
+  const cookie=await f.login();const headers={...f.headers,cookie};const payload={id:randomUUID(),action:'switch'};
+  expect((await f.app.inject({method:'POST',url,headers,payload})).json().error).toBe('CONFIRMATION_REQUIRED');expect(auth.create).not.toHaveBeenCalled();
+  expect((await f.app.inject({method:'POST',url,headers:{...headers,origin:'https://elsewhere.example'},payload:{...payload,confirmed:true}})).statusCode).toBe(403);
+  expect((await f.app.inject({method:'POST',url,headers,payload:{...payload,confirmed:true,actorId:'999'}})).json().error).toBe('INVALID_INPUT');
+  expect((await f.app.inject({method:'POST',url,headers,payload:{...payload,confirmed:true}})).statusCode).toBe(200);
+  expect(auth.create).toHaveBeenCalledWith('rdp-01',expect.objectContaining({actorId:'123',action:'switch'}));
+  const read=await f.app.inject({url,headers:{cookie}});expect(read.headers['cache-control']).toContain('no-store');
+  await f.app.inject({method:'POST',url:url+'/'+payload.id+'/cancel',headers,payload:{}});expect(auth.cancel).toHaveBeenCalledWith('rdp-01','123',payload.id);
+ });
  it('serves the UI and assets with a strict CSP and no embedded credentials',async()=>{
   const f=await fixture();const response=await f.app.inject('/dashboard');expect(response.statusCode).toBe(200);expect(response.body).toContain('Selamat datang kembali');expect(response.body).not.toContain(password);expect(response.headers['content-security-policy']).toContain("script-src 'self'");
   expect((await f.app.inject('/dashboard/app.css')).headers['content-type']).toContain('text/css');expect((await f.app.inject('/dashboard/app.js')).statusCode).toBe(200);

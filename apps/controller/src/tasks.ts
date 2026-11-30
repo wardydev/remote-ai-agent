@@ -21,12 +21,14 @@ export class TaskService {
     private readonly secret: string, private readonly send: (id: string, message: object) => boolean,
     private readonly allowedActor?: string,
   ) {}
+  authGuard?:()=>Promise<boolean>;
   online(): boolean { return !!this.agents.list().find(agent => agent.id === this.agentId && agent.online && agent.capabilities?.includes('script.control')); }
   async register(value: RegistrySnapshot): Promise<void> { await this.store.registry(this.agentId,value); }
   async heartbeat(): Promise<void> { if (!this.closed) await this.store.heartbeat(this.agentId); }
   async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number|string,prompt?: string): Promise<TaskRecord> {
     if (this.allowedActor && actorId !== this.allowedActor) throw new Error('UNAUTHORIZED');
     if (!this.online()) throw new Error('AGENT_OFFLINE');
+    if(action==='analyze'&&this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
     const registry = await this.store.scripts(this.agentId);
     if (!registry?.projects.some(project => project.id === projectId && project.scripts.some(script => script.id === scriptId && script.enabled !== false))) throw new Error('UNKNOWN_SCRIPT');
     const project = registry.projects.find(project => project.id === projectId)!;

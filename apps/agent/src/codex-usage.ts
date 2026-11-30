@@ -84,6 +84,8 @@ export interface UsageProcessOptions {
   executable?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  credentialStore?:'file'|'auto'|'keyring';
+  onProcess?:(child:ChildProcessWithoutNullStreams)=>void;
 }
 
 // A short-lived stdio RPC client. It has no thread/start, turn/start, login,
@@ -96,9 +98,10 @@ export async function readCodexUsage(options: UsageProcessOptions = {}): Promise
   return new Promise(resolve => {
     let proc: ChildProcessWithoutNullStreams;
     try {
-      proc = spawn(executable, ['app-server', '--listen', 'stdio://'], {
+      proc = spawn(executable, ['app-server', '--listen', 'stdio://',...(options.credentialStore?['-c',`cli_auth_credentials_store="${options.credentialStore}"`]:[])], {
         shell: false, windowsHide: true, cwd: os.homedir(), stdio: ['pipe', 'pipe', 'pipe'],
       });
+      options.onProcess?.(proc);
     } catch { resolve({ ok: false, code: 'CODEX_NOT_FOUND' }); return; }
     let done = false;
     let buffer = '';

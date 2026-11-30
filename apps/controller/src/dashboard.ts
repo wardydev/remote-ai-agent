@@ -8,9 +8,10 @@ import type { TaskService } from './tasks.js';
 import type { AgentRegistry } from './agents.js';
 import type { RegistryManagement, TelemetryCache } from './registry-management.js';
 import type { UsageService } from './usage.js';
+import type { CodexAuthService } from './codex-auth-service.js';
 
 export function installDashboard(app: FastifyInstance,config: ControllerConfig,services: {
-  tasks: TaskService; registry: AgentRegistry; registryManagement: RegistryManagement; telemetry: TelemetryCache; usage: UsageService;
+  tasks: TaskService; registry: AgentRegistry; registryManagement: RegistryManagement; telemetry: TelemetryCache; usage: UsageService;codexAuth?:CodexAuthService;
 }) {
   const salt = randomBytes(16); const password = scryptSync(config.DASHBOARD_PASSWORD!,salt,32);
   const sessions = new Map<string,number>(); const attempts = new Map<string,{ count: number; until: number }>();
@@ -62,7 +63,7 @@ export function installDashboard(app: FastifyInstance,config: ControllerConfig,s
   const safe = (operation: (request: FastifyRequest,reply: FastifyReply) => Promise<unknown>) => async (request: FastifyRequest,reply: FastifyReply) => {
     try { return await operation(request,reply); }
     catch (error) {
-      const code = error instanceof z.ZodError ? 'INVALID_INPUT' : error instanceof Error && /^(AGENT_OFFLINE|UNKNOWN_SCRIPT|REGISTRY_CHANGED|REGISTRY_UPDATING|ANALYSIS_DISABLED|AGENT_REGISTRY_UNAVAILABLE|UNAUTHORIZED|BUSY|REVISION_CHANGED|REQUEST_CONFLICT)$/.test(error.message) ? error.message : 'SERVICE_UNAVAILABLE';
+      const code = error instanceof z.ZodError ? 'INVALID_INPUT' : error instanceof Error && /^(AGENT_OFFLINE|UNKNOWN_SCRIPT|REGISTRY_CHANGED|REGISTRY_UPDATING|ANALYSIS_DISABLED|AGENT_REGISTRY_UNAVAILABLE|UNAUTHORIZED|BUSY|REVISION_CHANGED|REQUEST_CONFLICT|CODEX_AUTH_UNAVAILABLE|CONFIRMATION_REQUIRED|CODEX_BUSY)$/.test(error.message) ? error.message : 'SERVICE_UNAVAILABLE';
       return reply.code(code === 'UNAUTHORIZED' ? 403 : code === 'SERVICE_UNAVAILABLE' ? 503 : 409).send({ error: code });
     }
   };
@@ -72,7 +73,7 @@ export function installDashboard(app: FastifyInstance,config: ControllerConfig,s
     return { agentId: services.tasks.agentId,agents,registry: snapshot ?? null,
       telemetry: snapshot ? services.telemetry.snapshot(snapshot.configRevision,online) : [],
       tasks: await services.tasks.store.list(actor),changes: await services.tasks.store.registryChanges?.(services.tasks.agentId,actor) ?? [],
-      registryWritable: services.registryManagement.available(),serverTime: new Date().toISOString() };
+      registryWritable: services.registryManagement.available(),codexAuth:services.codexAuth?await services.codexAuth.view():{enabled:false},serverTime: new Date().toISOString() };
   }));
   app.get('/dashboard/api/tasks/:id',safe(async (request,reply) => {
     const id = z.object({ id: z.string().uuid() }).parse(request.params).id;
@@ -97,5 +98,13 @@ export function installDashboard(app: FastifyInstance,config: ControllerConfig,s
     return { requested: await services.tasks.store.cancel?.(id,actor) ?? false };
   }));
   app.get('/dashboard/api/usage',safe(async () => services.usage.read(services.tasks.agentId)));
+  app.get('/dashboard/api/codex/auth',safe(async()=>services.codexAuth?services.codexAuth.view(true):{enabled:false}));
+  app.post('/dashboard/api/codex/auth',safe(async request=>{
+    const input=z.object({id:z.string().uuid(),action:z.enum(['check','connect','switch','logout','test']),confirmed:z.boolean().default(false)}).strict().parse(request.body);
+    if(!services.codexAuth)throw new Error('CODEX_AUTH_UNAVAILABLE');return services.codexAuth.request(input.id,input.action,input.confirmed);
+  }));
+  app.post('/dashboard/api/codex/auth/:id/cancel',safe(async request=>{
+    const {id}=z.object({id:z.string().uuid()}).parse(request.params);if(!services.codexAuth)throw new Error('CODEX_AUTH_UNAVAILABLE');return {requested:await services.codexAuth.cancel(id)};
+  }));
   app.addHook('onClose',async () => { sessions.clear(); attempts.clear(); });
 }

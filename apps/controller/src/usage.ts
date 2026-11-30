@@ -17,6 +17,7 @@ export class UsageService {
   private readonly cache = new Map<string, CodexUsage>();
   private readonly pending = new Map<string, Pending>();
   private readonly inFlight = new Map<string, Promise<UsageView>>();
+  private readonly blocked=new Set<string>();private readonly generations=new Map<string,string>();
   constructor(
     private readonly registry: AgentRegistry,
     private readonly send: (agentId: string, message: object) => boolean,
@@ -25,6 +26,7 @@ export class UsageService {
   ) {}
 
   async read(agentId: string): Promise<UsageView> {
+    if(this.blocked.has(agentId))return {agentId,cached:false,error:'UNAVAILABLE'};
     const agent = this.registry.list().find(value => value.id === agentId);
     if (!agent?.online) return this.fallback(agentId, 'OFFLINE');
     if (!agent.capabilities?.includes('codex.usage')) return this.fallback(agentId, 'UNSUPPORTED');
@@ -62,6 +64,10 @@ export class UsageService {
     for (const [id, pending] of this.pending) {
       if (pending.agentId === agentId) this.finish(id, this.fallback(agentId, 'OFFLINE'));
     }
+  }
+  authGate(agentId:string,blocked:boolean,generation?:string):void{
+    if(blocked||generation&&this.generations.get(agentId)!==generation){this.cache.delete(agentId);for(const [id,pending]of this.pending)if(pending.agentId===agentId)this.finish(id,{agentId,cached:false,error:'UNAVAILABLE'});}
+    if(generation)this.generations.set(agentId,generation);if(blocked)this.blocked.add(agentId);else this.blocked.delete(agentId);
   }
 
   close(): void {

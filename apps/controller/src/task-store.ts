@@ -4,6 +4,7 @@ import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { approvalSignature, canTransition, needsApproval, payloadHash, terminalStatuses,
   type RegistrySnapshot, type ScriptTask, type TaskEventPayload, type TaskPayload, type TaskResult, type TaskStatus } from '@remote/protocol';
 import type { RegistryChange,RegistryChangeResult } from '@remote/protocol';
+import { MySqlCodexAuthStore,type AuthStore } from './codex-auth-store.js';
 export interface RegistryChangeRecord { request: RegistryChange; status: 'pending'|'applied'|'rejected'; result?: RegistryChangeResult; createdAt: number }
 
 export interface TaskRecord {
@@ -18,6 +19,7 @@ function record(row: RowDataPacket): TaskRecord {
     notifyMessageId: row.notify_message_id ? Number(row.notify_message_id) : undefined };
 }
 export interface TaskStore {
+  auth?:AuthStore;
   heartbeat(agentId: string): Promise<void>;
   registry(agentId: string, value: RegistrySnapshot): Promise<void>;
   scripts(agentId: string): Promise<RegistrySnapshot | undefined>;
@@ -43,7 +45,8 @@ export interface TaskStore {
   registryResult?(agentId: string,result: RegistryChangeResult): Promise<void>;
 }
 export class MySqlTaskStore implements TaskStore {
-  constructor(readonly pool: Pool) {}
+  readonly auth:AuthStore;
+  constructor(readonly pool: Pool) {this.auth=new MySqlCodexAuthStore(pool);}
   private async transaction<T>(fn: (connection: PoolConnection) => Promise<T>): Promise<T> {
     const connection = await this.pool.getConnection();
     try { await connection.beginTransaction(); const result = await fn(connection); await connection.commit(); return result; }
@@ -81,6 +84,10 @@ export class MySqlTaskStore implements TaskStore {
       if (existing[0]) return record(existing[0]);
       const [configuring] = await c.execute<RowDataPacket[]>("SELECT id FROM raa_registry_changes WHERE agent_id=? AND status='pending' LIMIT 1",[agentId]);
       if (configuring.length) throw new Error('REGISTRY_UPDATING');
+      if(payload.action==='analyze'){
+        const [auth]=await c.execute<RowDataPacket[]>('SELECT active_operation_id FROM raa_codex_auth_state WHERE agent_id=?',[agentId]);
+        if(auth[0]?.active_operation_id)throw new Error('CODEX_BUSY');
+      }
       const [target] = await c.execute<RowDataPacket[]>('SELECT config_revision FROM raa_scripts WHERE agent_id=? AND project_id=? AND id=? AND active=TRUE', [agentId,payload.projectId,payload.scriptId]);
       if (target[0]?.config_revision !== payload.configRevision) throw new Error('REGISTRY_CHANGED');
       const id = randomUUID(); const now = Date.now(); const expires = now + 120_000;

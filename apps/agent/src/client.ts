@@ -7,6 +7,7 @@ import type { AgentConfig } from './config.js';
 import { readCodexUsage } from './codex-usage.js';
 import { AgentTaskRuntime } from './task-runtime.js';
 import path from 'node:path';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
 export function readMetrics(): SystemMetrics {
   return {
@@ -19,8 +20,10 @@ export function startAgent(config: AgentConfig, options: {
   readUsage?: (signal: AbortSignal) => Promise<UsageResult>;
 } = {}) {
   const logger = pino({ level: config.LOG_LEVEL });
+  let activeUsage:AbortController|undefined;const usageChildren=new Set<ChildProcessWithoutNullStreams>();
+  async function quiesceUsage():Promise<boolean>{activeUsage?.abort();const deadline=Date.now()+2500;while((activeUsage||usageChildren.size)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));return !activeUsage&&!usageChildren.size;}
   const tasks = config.SCRIPT_CONTROL_ENABLED === 'true'
-    ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE) : undefined;
+    ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE,{enabled:config.CODEX_AUTH_ENABLED==='true',quiesceUsage}) : undefined;
   let stopped = false;
   let failures = 0;
   let socket: WebSocket | undefined;
@@ -36,7 +39,6 @@ export function startAgent(config: AgentConfig, options: {
     });
     socket = ws;
     let registered = false;
-    let activeUsage: AbortController | undefined;
     const usageRequests = new Set<string>();
     let lastPong = Date.now();
     let reporting = false; let lastReport = 0;
@@ -49,6 +51,10 @@ export function startAgent(config: AgentConfig, options: {
         if (ws.bufferedAmount > MAX_PAYLOAD_BYTES*8) break;
         ws.send(JSON.stringify({ version: 1,messageId: randomUUID(),agentId: config.AGENT_ID,
           timestamp: new Date().toISOString(),type: 'task.event',payload }));
+      }
+      if(registered&&tasks?.auth&&ws.readyState===WebSocket.OPEN){
+        for(const payload of tasks.ledger.authOutbox()){if(ws.bufferedAmount>MAX_PAYLOAD_BYTES*8)break;ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'codex.auth.progress',payload}));}
+        const challenge=tasks.auth.challenge();if(challenge)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'codex.auth.challenge',payload:challenge}));
       }
     };
     const taskTimer = setInterval(() => { try {
@@ -67,7 +73,7 @@ export function startAgent(config: AgentConfig, options: {
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : [])] : [])] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[])] : [])] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));
@@ -83,6 +89,21 @@ export function startAgent(config: AgentConfig, options: {
         ws.close(1008, 'Invalid controller event'); return;
       }
       const event = parsed.data;
+      if(event.type==='codex.auth.command'||event.type==='codex.auth.sync'||event.type==='codex.auth.cancel'||event.type==='codex.auth.ack'){
+        if(!registered||!tasks?.auth){ws.close(1008,'Codex authentication capability unavailable');return;}
+        try{
+          if(event.type==='codex.auth.command')tasks.auth.execute(event.payload);
+          else if(event.type==='codex.auth.cancel')tasks.auth.cancel(event.payload.operationId,event.payload.actorId);
+          else if(event.type==='codex.auth.ack')tasks.ledger.authAck(event.payload.operationId,event.payload.sequence);
+          else void tasks.auth.recover().then(()=>{
+            if(stopped||ws.readyState!==WebSocket.OPEN)return;
+            const notFound:string[]=[];
+            for(const id of event.payload.operationIds){const row=tasks.ledger.authOperation(id);if(!row)notFound.push(id);else if(row.progress.command.actorId===event.payload.actorId)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'codex.auth.progress',payload:row.progress}));}
+            ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'codex.auth.snapshot',payload:{state:tasks.auth!.state(),activeOperationId:tasks.auth!.activeId(),notFound}}));flushTasks();
+          }).catch(()=>logger.warn('Codex authentication recovery could not verify local state'));
+          flushTasks();
+        }catch{logger.warn('Codex authentication journal unavailable; command not retried');}return;
+      }
       if (event.type === 'registry.change') {
         if (!registered || !tasks) { ws.close(1008,'Register script control first'); return; }
         try {
@@ -107,27 +128,30 @@ export function startAgent(config: AgentConfig, options: {
       if (event.type === 'codex.usage.request') {
         if (!registered) { ws.close(1008, 'Register first'); return; }
         const expires = Date.parse(event.expiresAt);
+        const generation=tasks?.auth?.state().generation;
         if (expires <= Date.now() || expires > Date.now() + 30_000 || usageRequests.has(event.payload.requestId)) return;
         usageRequests.add(event.payload.requestId);
         if (usageRequests.size > 128) usageRequests.delete(usageRequests.values().next().value!);
         const respond = (result: UsageResult) => {
-          if (ws.readyState !== WebSocket.OPEN || stopped || Date.now() >= expires) return;
+          if (ws.readyState !== WebSocket.OPEN || stopped || Date.now() >= expires||generation!==tasks?.auth?.state().generation) return;
           ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
             timestamp: new Date().toISOString(), type: 'codex.usage.result',
             payload: { requestId: event.payload.requestId, result } }));
         };
         if (config.CODEX_USAGE_ENABLED !== 'true') { respond({ ok: false, code: 'DISABLED' }); return; }
+        if(tasks?.auth?.busy()){respond({ok:false,code:'UNAVAILABLE'});return;}
         if (activeUsage) { respond({ ok: false, code: 'UNAVAILABLE' }); return; }
         const abort = new AbortController();
         activeUsage = abort;
         const read = options.readUsage
           ? options.readUsage(abort.signal)
-          : readCodexUsage({ executable: config.CODEX_EXECUTABLE, timeoutMs: config.CODEX_USAGE_TIMEOUT_MS, signal: abort.signal });
+          : readCodexUsage({ executable: config.CODEX_EXECUTABLE, timeoutMs: config.CODEX_USAGE_TIMEOUT_MS, signal: abort.signal,credentialStore:tasks?.auth?.credentialStore,
+            onProcess:child=>{usageChildren.add(child);child.once('close',()=>usageChildren.delete(child));} });
         void read.then(value => {
           const safe = usageResultSchema.safeParse(value);
           respond(safe.success ? safe.data : { ok: false, code: 'INVALID_RESPONSE' });
         }).catch(() => respond({ ok: false, code: 'UNAVAILABLE' }))
-          .finally(() => { activeUsage = undefined; });
+          .finally(() => { if(activeUsage===abort)activeUsage = undefined; });
         return;
       }
       if (registered) { ws.close(1008, 'Already registered'); return; }
@@ -139,6 +163,9 @@ export function startAgent(config: AgentConfig, options: {
         publishRegistry();
         flushTasks();
       }
+      if(tasks?.auth)void tasks.auth.recover().then(()=>{
+        if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'codex.auth.snapshot',payload:{state:tasks.auth!.state(),activeOperationId:tasks.auth!.activeId(),notFound:[]}}));flushTasks();
+      }).catch(()=>logger.warn('Codex authentication recovery requires local inspection'));
       heartbeatTimer = setInterval(() => send('agent.heartbeat'), HEARTBEAT_MS);
       watchdog = setInterval(() => {
         if (Date.now() - lastPong >= OFFLINE_MS) { ws.terminate(); return; }
@@ -167,6 +194,7 @@ export function startAgent(config: AgentConfig, options: {
       clearInterval(watchdog);
       socket?.terminate();
       tasks?.stop();
+      activeUsage?.abort();
     },
   };
 }

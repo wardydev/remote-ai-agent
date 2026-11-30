@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { registrySnapshotSchema, scriptTaskSchema, taskEventPayloadSchema } from './tasks.js';
 import { registryChangeSchema, registryChangeResultSchema, scriptTelemetrySchema } from './registry-changes.js';
+import { codexAuthCommandSchema,codexAuthProgressSchema,codexAuthStateSchema,codexAuthChallengeSchema } from './codex-auth.js';
 export * from './tasks.js';
 export * from './redact.js';
 export * from './registry-changes.js';
+export * from './codex-auth.js';
 
 export const HEARTBEAT_MS = 15_000;
 export const OFFLINE_MS = 45_000;
@@ -64,7 +66,7 @@ const envelope = {
 export const agentEventSchema = z.discriminatedUnion('type', [
   z.object({ ...envelope, type: z.literal('agent.register'), payload: z.object({
     agentVersion: z.literal('0.1.0'), metrics: metricsSchema,
-    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry'])).min(1).max(5),
+    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry','codex.auth'])).min(1).max(6),
   }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('agent.heartbeat'), payload: z.object({ metrics: metricsSchema }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('codex.usage.result'), payload: z.object({
@@ -74,6 +76,9 @@ export const agentEventSchema = z.discriminatedUnion('type', [
   z.object({ ...envelope, type: z.literal('task.event'), payload: taskEventPayloadSchema }).strict(),
   z.object({ ...envelope,type: z.literal('registry.result'),payload: registryChangeResultSchema }).strict(),
   z.object({ ...envelope,type: z.literal('script.telemetry'),payload: scriptTelemetrySchema }).strict(),
+  z.object({ ...envelope,type:z.literal('codex.auth.progress'),payload:codexAuthProgressSchema }).strict(),
+  z.object({ ...envelope,type:z.literal('codex.auth.challenge'),payload:codexAuthChallengeSchema }).strict(),
+  z.object({ ...envelope,type:z.literal('codex.auth.snapshot'),payload:z.object({state:codexAuthStateSchema,activeOperationId:z.string().uuid().optional(),notFound:z.array(z.string().uuid()).max(10)}).strict() }).strict(),
 ]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
 export const controllerEventSchema = z.discriminatedUnion('type', [z.object({
@@ -89,6 +94,10 @@ z.object({ ...envelope, type: z.literal('event.ack'), payload: z.object({ eventI
 z.object({ ...envelope, type: z.literal('task.reconcile'), payload: z.object({ taskIds: z.array(z.string().uuid()).max(50) }).strict() }).strict(),
 z.object({ ...envelope, type: z.literal('task.cancel'), payload: z.object({ taskId: z.string().uuid(),actorId: z.string().regex(/^[1-9]\d{0,19}$/) }).strict() }).strict(),
 z.object({ ...envelope,type: z.literal('registry.change'),payload: registryChangeSchema }).strict(),
+z.object({ ...envelope,type:z.literal('codex.auth.command'),payload:codexAuthCommandSchema }).strict(),
+z.object({ ...envelope,type:z.literal('codex.auth.sync'),payload:z.object({actorId:z.string().regex(/^[1-9]\d{0,19}$/),operationIds:z.array(z.string().uuid()).max(10)}).strict() }).strict(),
+z.object({ ...envelope,type:z.literal('codex.auth.cancel'),payload:z.object({actorId:z.string().regex(/^[1-9]\d{0,19}$/),operationId:z.string().uuid()}).strict() }).strict(),
+z.object({ ...envelope,type:z.literal('codex.auth.ack'),payload:z.object({operationId:z.string().uuid(),sequence:z.number().int().positive()}).strict() }).strict(),
 ]);
 
 export function isOwnerPrivateChat(ownerId: number, userId: number | undefined, chatType: string | undefined): boolean {

@@ -11,6 +11,7 @@ export const controllerConfigSchema = z.object({
   TELEGRAM_OWNER_ID: z.string().optional(),
   TASKS_ENABLED: z.enum(['true','false']).default('false'),
   DASHBOARD_ENABLED: z.enum(['true','false']).default('false'),
+  CODEX_AUTH_ENABLED:z.enum(['true','false']).default('false'),
   DASHBOARD_PASSWORD: z.string().max(256).optional(),
   DASHBOARD_ORIGIN: z.string().url().refine(value => { const url = new URL(value); return url.origin === value && !url.username && !url.password && (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))); }).optional(),
   DEEPINFRA_INTENT_ENABLED: z.enum(['true','false']).default('false'),
@@ -23,6 +24,7 @@ export const controllerConfigSchema = z.object({
   }, 'Valid IANA timezone required'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 }).superRefine((config, ctx) => {
+  if(config.CODEX_AUTH_ENABLED==='true'&&(config.DASHBOARD_ENABLED!=='true'||config.TASKS_ENABLED!=='true'))ctx.addIssue({code:'custom',path:['CODEX_AUTH_ENABLED'],message:'Dashboard and task persistence required'});
   if (config.DASHBOARD_ENABLED === 'true' && (config.TASKS_ENABLED !== 'true' || !config.DASHBOARD_PASSWORD || config.DASHBOARD_PASSWORD.length < 16)) ctx.addIssue({ code: 'custom',path: ['DASHBOARD_ENABLED'],message: 'Tasks and a dashboard password of at least 16 characters required' });
   if (config.DEEPINFRA_INTENT_ENABLED === 'true' && (!config.DEEPINFRA_API_KEY || config.TASKS_ENABLED !== 'true')) ctx.addIssue({ code: 'custom',path: ['DEEPINFRA_INTENT_ENABLED'],message: 'Task persistence and API key required' });
   if (config.TELEGRAM_ENABLED === 'true') {

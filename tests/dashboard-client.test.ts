@@ -25,14 +25,15 @@ class DomNode {
   querySelectorAll(selector:string):DomNode[]{const all:DomNode[]=[];const visit=(node:DomNode)=>{for(const child of node.children){all.push(child);visit(child);}};visit(this);if(selector==='input:checked')return all.filter(node=>node.tagName==='INPUT'&&node.checked);return all.filter(node=>node.tagName===selector.toUpperCase());}
   querySelector(selector:string){return this.querySelectorAll(selector)[0]??null;}
 }
-async function fixture(){
+async function fixture(codexAuth?:any){
  const doc:any={hidden:false,addEventListener:()=>{}};doc.body=new DomNode('BODY',doc);doc.activeElement=doc.body;
  doc.createElement=(tag:string)=>new DomNode(tag.toUpperCase(),doc);doc.createElementNS=(_ns:string,tag:string)=>doc.createElement(tag);doc.createTextNode=(text:string)=>{const node=new DomNode('#TEXT',doc);node.text=text;return node;};
  doc.getElementById=(id:string)=>{let found:DomNode|undefined;const walk=(node:DomNode)=>{if(node.attrs.id===id)found=node;else node.children.forEach(walk);};walk(doc.body);return found??null;};
  const html=readFileSync(new URL('../apps/controller/ui/index.html',import.meta.url),'utf8');for(const match of html.matchAll(/<(\w+)[^>]*\bid="([^"]+)"/g)){const node=doc.createElement(match[1]!);node.setAttribute('id',match[2]!);doc.body.append(node);}
  doc.getElementById('login-form').append(doc.createElement('button'));
  const snapshot={agentId:'rdp-01',agents:[{id:'rdp-01',online:true,lastSeenAt:Date.now(),metrics:{hostname:'Fixture',platform:'win32',release:'test',totalMemoryBytes:100,freeMemoryBytes:50,uptimeSeconds:500}}],registry:{configRevision:'a'.repeat(64),projects:[{id:'bot-check',name:'<img src=x onerror=evil()>',runtimes:['node'],scripts:[{id:'api',role:'api',type:'long-running'},{id:'check-service',name:'Check service',role:'worker',runtime:'node',entrypoint:'check-service.mjs',managedByDashboard:true,enabled:true}]}]},registryWritable:true,telemetry:[],tasks:[],changes:[],serverTime:new Date().toISOString()};
- const writes:Array<{path:string;body:any}>=[];const fetch=vi.fn(async(path:string,options:any={})=>{let body:any;if(path.endsWith('/session'))body={authenticated:true};else if(path.endsWith('/state'))body=snapshot;else if(path.endsWith('/registry')){writes.push({path,body:JSON.parse(options.body)});body={status:'pending',request:JSON.parse(options.body)};}else throw new Error('Unexpected endpoint '+path);return{ok:true,json:async()=>body};});
+ const auth=codexAuth??{enabled:false};Object.assign(snapshot,{codexAuth:auth});
+ const writes:Array<{path:string;body:any}>=[];const fetch=vi.fn(async(path:string,options:any={})=>{let body:any;if(path.endsWith('/session'))body={authenticated:true};else if(path.endsWith('/state'))body=snapshot;else if(path.endsWith('/codex/auth')){if(options.method==='POST'){writes.push({path,body:JSON.parse(options.body)});body={status:'pending'};}else body=auth;}else if(path.endsWith('/registry')){writes.push({path,body:JSON.parse(options.body)});body={status:'pending',request:JSON.parse(options.body)};}else throw new Error('Unexpected endpoint '+path);return{ok:true,json:async()=>body};});
  const events:Record<string,()=>void>={};const location={hash:''};
  const context=vm.createContext({document:doc,Node:DomNode,fetch,location,window:{addEventListener:(name:string,handler:()=>void)=>events[name]=handler},crypto:globalThis.crypto,console,setInterval:()=>1,setTimeout:()=>1,clearTimeout:()=>{}});
  vm.runInContext(readFileSync(new URL('../apps/controller/ui/app.js',import.meta.url),'utf8'),context);
@@ -53,5 +54,24 @@ describe('dashboard client DOM fixtures',()=>{
   const form=f.nodes().find(node=>node.tagName==='FORM'&&node.onsubmit&&node!==f.doc.getElementById('login-form'))!;await form.onsubmit!({preventDefault:()=>{}});
   expect(f.writes).toHaveLength(1);expect(f.writes[0]!.path).toBe('/dashboard/api/registry');expect(f.writes[0]!.body.definition).toMatchObject({id:'new-service',runtime:'node',entrypoint:'new-service.mjs',enabled:true});
   expect(f.writes[0]!.body.baseRevision).toBe('a'.repeat(64));expect(f.doc.getElementById('overlay').hidden).toBe(true);
+ });
+});
+
+
+describe('Codex account dashboard fixtures',()=>{
+ it('requires a concrete confirmation before switching accounts',async()=>{
+  const f=await fixture({enabled:true,available:true,agentOnline:true,agentSupported:true,busy:false,operations:[],state:{status:'signed_in',readiness:'ready',accountMasked:'a***@b***.com',plan:'plus'}});
+  f.navigate('codex'); expect(f.doc.getElementById('main').textContent).toContain('a***@b***.com');
+  await f.nodes().find(node=>node.tagName==='BUTTON'&&node.textContent==='Ganti akun')!.onclick!();
+  expect(f.writes).toHaveLength(0);expect(f.doc.getElementById('panel').textContent).toContain('akun lama tidak dipulihkan otomatis');
+  await f.nodes().find(node=>node.tagName==='BUTTON'&&node.textContent==='Ya, ganti akun')!.onclick!();
+  expect(f.writes).toHaveLength(1);expect(f.writes[0]!.body).toMatchObject({action:'switch',confirmed:true});
+ });
+ it('renders an official device link only for a live matching challenge, then removes it on navigation',async()=>{
+  const id='operation-test';const expiresAt=new Date(Date.now()+60000).toISOString();
+  const f=await fixture({enabled:true,available:true,agentOnline:true,agentSupported:true,busy:true,operations:[{command:{id,action:'connect',expiresAt},status:'waiting_user',createdAt:Date.now()}],challenge:{operationId:id,verificationUrl:'https://auth.openai.com/codex/device',userCode:'TEST-CODE',expiresAt}});
+  f.navigate('codex');expect(f.doc.getElementById('main').textContent).toContain('TEST-CODE');
+  const link=f.nodes().find(node=>node.tagName==='A'&&node.attrs.href==='https://auth.openai.com/codex/device');expect(link?.attrs.rel).toBe('noopener noreferrer');
+  f.navigate('overview');expect(f.doc.getElementById('main').textContent).not.toContain('TEST-CODE');
  });
 });

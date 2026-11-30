@@ -7,22 +7,26 @@ import { CodexAnalysis } from './analysis.js';
 import type { ScriptTask, TaskEventPayload, RegistryChange, RegistryChangeResult, ScriptTelemetry } from '@remote/protocol';
 import { NativeProcessInspector } from './processes.js';
 import { observeManagedProcess } from './process-observation.js';
+import { CodexAuthCoordinator } from './codex-auth.js';
 
 export class AgentTaskRuntime {
   readonly registry: ScriptRegistry;
   readonly ledger: ExecutionLedger;
+  readonly auth?:CodexAuthCoordinator;
   private readonly supervisor: ScriptSupervisor;
   private readonly analysis: CodexAnalysis;
   private readonly active = new Set<Promise<void>>();
   private closed = false;
   private stopped = false;
+  private authStopping=false;
   private readonly leaseTimer: ReturnType<typeof setInterval>;
-  constructor(directory: string, registryFile: string, secret: string, codexExecutable?: string) {
+  constructor(directory: string, registryFile: string, secret: string, codexExecutable?: string,authOptions?:{enabled:boolean;quiesceUsage:()=>Promise<boolean>}) {
     this.registry = new ScriptRegistry(registryFile);
     this.ledger = new ExecutionLedger(path.join(directory,'agent.sqlite'));
     const secrets = Object.entries(process.env).filter(([key]) => /TOKEN|PASSWORD|SECRET|API_KEY/i.test(key)).map(([,value]) => value ?? '');
     const logs = new WorkerLogs(path.join(directory,'logs'),secrets);
-    this.analysis = new CodexAnalysis(this.registry,this.ledger,logs,directory,secrets,codexExecutable);
+    this.analysis = new CodexAnalysis(this.registry,this.ledger,logs,directory,secrets,codexExecutable,undefined,undefined,()=>this.auth?{generation:this.auth.state().generation,credentialStore:this.auth.credentialStore}:undefined);
+    if(authOptions?.enabled)this.auth=new CodexAuthCoordinator(this.ledger,secret,{executable:codexExecutable,quiesceUsage:authOptions.quiesceUsage});
     this.supervisor = new ScriptSupervisor(this.registry,this.ledger,logs,secret,undefined,undefined,undefined,task => this.analysis.run(task));
     this.leaseTimer = setInterval(() => {
       try {
@@ -35,9 +39,12 @@ export class AgentTaskRuntime {
   }
   execute(task: ScriptTask): void {
     if (this.stopped) return;
+    if(task.payload.action==='analyze'&&this.auth?.blocksAnalysis()){
+      if(this.ledger.get(task.id))this.ledger.replay(task.id);else this.ledger.reject(task,{code:'BUSY',text:'Codex sedang login/belum terverifikasi. Periksa modul Akun Codex; API dan PHP tetap tersedia.'});return;
+    }
     const work = this.supervisor.execute(task).catch(() => { /* ledger is fail-closed */ }).finally(() => {
       this.active.delete(work);
-      if (this.stopped && !this.active.size) this.closeLedger();
+      if (this.stopped && !this.active.size&&!this.authStopping) this.closeLedger();
     });
     this.active.add(work);
   }
@@ -65,9 +72,11 @@ export class AgentTaskRuntime {
   ack(id: string): void { if (!this.stopped) this.ledger.ack(id); }
   maintain(): void { if (!this.stopped) { this.ledger.renew(); this.supervisor.rotateLogs(); } }
   stop(): void {
+    if(this.stopped)return;
     this.stopped = true;
     this.analysis.stop();
-    if (!this.active.size) this.closeLedger();
+    if(this.auth){this.authStopping=true;void this.auth.stop().catch(()=>{}).finally(()=>{this.authStopping=false;if(!this.active.size)this.closeLedger();});}
+    if (!this.active.size&&!this.authStopping) this.closeLedger();
   }
   private closeLedger(): void { if (!this.closed) { this.closed = true; clearInterval(this.leaseTimer); this.ledger.close(); } }
 }

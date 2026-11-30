@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const views = { overview: ['Overview', 'grid'], agents: ['Agents', 'server'], projects: ['Projects', 'folder'], scripts: ['Scripts', 'code'], tasks: ['Tasks', 'clock'] };
+const views = { overview: ['Overview', 'grid'], agents: ['Agents', 'server'], projects: ['Projects', 'folder'], scripts: ['Scripts', 'code'], tasks: ['Tasks', 'clock'], codex: ['Akun Codex', 'shield'] };
 let authenticated = false, state = null, view = 'overview', projectFilter = '', search = '', refreshing = false, drawer = null, toastTimer, lastFocus;
 const pendingChanges = new Set();
 function el(tag, attrs = {}, ...children) { const node = document.createElement(tag); for (const [key, value] of Object.entries(attrs)) {
@@ -19,7 +19,7 @@ function button(text, action, kind = '', glyph) { return el('button', { type: 'b
 function tool(title, glyph, action, disabled = false) { return el('button', { type: 'button', class: 'icon-button', title, 'aria-label': title, onclick: action, disabled }, icon(glyph)); }
 function badge(status, label) { return el('span', { class: 'pill ' + status }, el('span', { class: 'status-dot' }), label ?? status); }
 function toast(message) { clearTimeout(toastTimer); $('toast').textContent = message; $('toast').hidden = false; toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6500); }
-const errors = { LOGIN_REQUIRED: 'Silakan masuk kembali.', INVALID_PASSWORD: 'Password belum sesuai.', LOGIN_RATE_LIMIT: 'Terlalu banyak percobaan. Tunggu satu menit.', ORIGIN_DENIED: 'Alamat dashboard belum diizinkan. Gunakan alamat lokal atau origin yang dikonfigurasi.', AGENT_OFFLINE: 'Agent belum terhubung atau script control belum aktif.', BUSY: 'Masih ada task atau perubahan konfigurasi yang belum selesai. Periksa Tasks terlebih dahulu.', REGISTRY_UPDATING: 'Registry sedang diperbarui. Tunggu konfirmasi Agent.', REVISION_CHANGED: 'Registry berubah. Muat ulang daftar lalu coba kembali.', REGISTRY_CHANGED: 'Registry berubah. Muat ulang daftar terlebih dahulu.', AGENT_REGISTRY_UNAVAILABLE: 'Agent belum tersedia untuk pendaftaran script jarak jauh.', INVALID_INPUT: 'Periksa kembali nama, ID, runtime, file, alias, dan dependency.', INVALID_SCRIPT: 'File atau runtime tidak valid. Pastikan file sudah ada di folder project pada RDP dan runtime diizinkan.', DEPENDENCY_CONFLICT: 'Dependency tidak valid, membentuk siklus, atau masih digunakan script aktif.', PROCESS_NOT_STOPPED: 'Hentikan script dan verifikasi status stopped sebelum mengubah registrasinya.', WRITE_FAILED: 'Agent tidak dapat menyimpan registry. Periksa izin file pada RDP.', DISABLED: 'Pendaftaran jarak jauh belum diaktifkan pada Agent.', ANALYSIS_DISABLED: 'Investigasi belum diaktifkan untuk project ini.', UNKNOWN_SCRIPT: 'Script tidak dikenal atau dinonaktifkan.', APPROVAL_EXPIRED: 'Persetujuan kedaluwarsa atau sudah dipakai.', SERVICE_UNAVAILABLE: 'Layanan sementara tidak tersedia. Periksa koneksi Controller dan database.', REQUEST_CONFLICT: 'Permintaan ini berbeda dari percobaan sebelumnya. Buka ulang form untuk membuat permintaan baru.' };
+const errors = { LOGIN_REQUIRED: 'Silakan masuk kembali.', INVALID_PASSWORD: 'Password belum sesuai.', LOGIN_RATE_LIMIT: 'Terlalu banyak percobaan. Tunggu satu menit.', ORIGIN_DENIED: 'Alamat dashboard belum diizinkan. Gunakan alamat lokal atau origin yang dikonfigurasi.', AGENT_OFFLINE: 'Agent belum terhubung atau script control belum aktif.', BUSY: 'Masih ada task atau perubahan konfigurasi yang belum selesai. Periksa Tasks terlebih dahulu.', REGISTRY_UPDATING: 'Registry sedang diperbarui. Tunggu konfirmasi Agent.', REVISION_CHANGED: 'Registry berubah. Muat ulang daftar lalu coba kembali.', REGISTRY_CHANGED: 'Registry berubah. Muat ulang daftar terlebih dahulu.', AGENT_REGISTRY_UNAVAILABLE: 'Agent belum tersedia untuk pendaftaran script jarak jauh.', INVALID_INPUT: 'Periksa kembali nama, ID, runtime, file, alias, dan dependency.', INVALID_SCRIPT: 'File atau runtime tidak valid. Pastikan file sudah ada di folder project pada RDP dan runtime diizinkan.', DEPENDENCY_CONFLICT: 'Dependency tidak valid, membentuk siklus, atau masih digunakan script aktif.', PROCESS_NOT_STOPPED: 'Hentikan script dan verifikasi status stopped sebelum mengubah registrasinya.', WRITE_FAILED: 'Agent tidak dapat menyimpan registry. Periksa izin file pada RDP.', DISABLED: 'Pendaftaran jarak jauh belum diaktifkan pada Agent.', ANALYSIS_DISABLED: 'Investigasi belum diaktifkan untuk project ini.', UNKNOWN_SCRIPT: 'Script tidak dikenal atau dinonaktifkan.', APPROVAL_EXPIRED: 'Persetujuan kedaluwarsa atau sudah dipakai.', CODEX_AUTH_UNAVAILABLE: 'Modul akun Codex belum aktif, Agent offline, atau kemampuan codex.auth belum tersedia.', CODEX_BUSY: 'Codex sedang digunakan atau belum terverifikasi. Periksa modul Akun Codex dan investigasi aktif.', CONFIRMATION_REQUIRED: 'Tinjau dan konfirmasi pergantian akun terlebih dahulu.', SERVICE_UNAVAILABLE: 'Layanan sementara tidak tersedia. Periksa koneksi Controller dan database.', REQUEST_CONFLICT: 'Permintaan ini berbeda dari percobaan sebelumnya. Buka ulang form untuk membuat permintaan baru.' };
 async function api(path, options = {}) { const response = await fetch('/dashboard/api/' + path, { credentials: 'same-origin', cache: 'no-store', ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } }); const data = await response.json(); if (!response.ok) {
     if (response.status === 401 && path !== 'login') {
         showLogin();
@@ -27,7 +27,7 @@ async function api(path, options = {}) { const response = await fetch('/dashboar
     throw new Error(errors[data.error] ?? 'Permintaan belum berhasil. Periksa Tasks sebelum mencoba ulang.');
 } return data; }
 const post = (path, body = {}) => api(path, { method: 'POST', body: JSON.stringify(body) });
-function showLogin() { authenticated = false; $('workspace').hidden = true; $('login-screen').hidden = false; closePanel(); }
+function showLogin() { if(state?.codexAuth)delete state.codexAuth.challenge; authenticated = false; $('workspace').hidden = true; $('login-screen').hidden = false; closePanel(); }
 function showWorkspace() { authenticated = true; $('login-screen').hidden = true; $('workspace').hidden = false; }
 function allScripts() { return (state?.registry?.projects ?? []).flatMap(project => project.scripts.map(script => ({ ...script, projectId: project.id, projectName: project.name }))); }
 function observation(script) { const item = state?.telemetry?.find(value => value.key === script.projectId + '/' + script.id); if (script.enabled === false)
@@ -39,7 +39,7 @@ function age(value) { const seconds = Math.max(0, Math.floor((Date.now() - Date.
 function empty(title, description, glyph = 'folder') { return el('div', { class: 'empty' }, icon(glyph), el('strong', {}, title), el('div', {}, description)); }
 function heading(title, description, action) { return el('div', { class: 'page-heading' }, el('div', {}, el('p', { class: 'eyebrow' }, 'REMOTE WORKSPACE'), el('h1', {}, title), el('p', {}, description)), action); }
 function sectionHead(title, extra, action) { return el('div', { class: 'section-head' }, el('h2', {}, title, extra ? el('small', {}, extra) : null), action); }
-function navigate(name) { if (!views[name])
+function navigate(name) { if(name!=='codex'&&state?.codexAuth)delete state.codexAuth.challenge; if (!views[name])
     return; view = name; location.hash = name; render(); }
 function nav() { const node = $('navigation'); node.replaceChildren(...Object.entries(views).map(([key, [label, glyph]]) => el('a', { class: 'nav-item ' + (view === key ? 'active' : ''), href: '#' + key, 'aria-current': view === key ? 'page' : null }, icon(glyph), el('span', {}, label), key === 'scripts' && allScripts().length ? el('span', { class: 'count' }, allScripts().length) : null))); $('breadcrumb-page').textContent = views[view][0]; const agent = state?.agents?.find(value => value.id === state.agentId); $('connection-dot').className = 'status-dot ' + (agent?.online ? 'online' : ''); $('connection-label').textContent = agent?.online ? 'Agent connected' : 'Agent offline'; $('connection-caption').textContent = state?.agentId ?? 'Menunggu koneksi'; }
 function newButton() { const node = button('Tambah script', () => openScriptForm(), 'primary', 'plus'); node.disabled = !state?.registryWritable || !!state?.changes?.some(change => change.status === 'pending'); return node; }
@@ -56,7 +56,7 @@ function render() { if (!authenticated)
     return; nav(); const main = $('main'); main.replaceChildren(); if (!state) {
     main.append(heading('Menghubungkan workspace…', 'Mengambil data dari Controller.'));
     return;
-} const add = newButton(); const titles = { overview: ['Semua proses, satu kendali.', 'Project, script, dan RDP Anda. Terhubung dalam satu workspace.'], agents: ['Remote yang terhubung.', 'Lihat koneksi dan kondisi mesin tempat project Anda berjalan.'], projects: ['Ruang untuk setiap project.', 'Seluruh project yang terdaftar pada remote Agent Anda.'], scripts: ['Script Anda, terorganisir.', 'Jalankan, pantau, dan daftarkan script tanpa meninggalkan workspace.'], tasks: ['Setiap tindakan, tercatat.', 'Sepuluh task terbaru dan perubahan registrasi Anda.'] }; main.append(heading(...titles[view], ['overview', 'projects', 'scripts'].includes(view) ? add : button('Perbarui', () => refresh(), '', 'refresh'))); if (state.error)
+} const add = newButton(); const titles = { overview: ['Semua proses, satu kendali.', 'Project, script, dan RDP Anda. Terhubung dalam satu workspace.'], agents: ['Remote yang terhubung.', 'Lihat koneksi dan kondisi mesin tempat project Anda berjalan.'], projects: ['Ruang untuk setiap project.', 'Seluruh project yang terdaftar pada remote Agent Anda.'], scripts: ['Script Anda, terorganisir.', 'Jalankan, pantau, dan daftarkan script tanpa meninggalkan workspace.'], tasks: ['Setiap tindakan, tercatat.', 'Sepuluh task terbaru dan perubahan registrasi Anda.'], codex: ['Akun baru. Workspace yang sama.', 'Hubungkan Codex di RDP, selesaikan otorisasinya dari browser Anda.'] }; main.append(heading(...titles[view], ['overview', 'projects', 'scripts'].includes(view) ? add : button('Perbarui', () => refresh(), '', 'refresh'))); if (state.error)
     main.append(el('div', { class: 'banner error' }, icon('clock'), state.error)); if (view === 'overview') {
     main.append(stats());
     const left = el('section', {}, sectionHead('Project Anda', state.registry?.projects.length ?? 0, el('button', { class: 'text-button', onclick: () => navigate('projects') }, 'Lihat semua', icon('arrow'))), projectCards(), sectionHead('Script di workspace', null, el('button', { class: 'text-button', onclick: () => navigate('scripts') }, 'Kelola script', icon('arrow'))), scriptTable(allScripts().slice(0, 5), true));
@@ -82,6 +82,7 @@ else if (view === 'agents') {
     const agents = state.agents ?? [];
     main.append(el('div', { class: 'agent-grid' }, ...(agents.length ? agents.map(agent => el('article', { class: 'agent-card' }, el('div', { class: 'agent-title' }, el('div', { class: 'feature-icon' }, icon('server')), badge(agent.online ? 'running' : 'stale', agent.online ? 'Online' : 'Offline')), el('h3', {}, agent.id), el('p', { class: 'muted' }, agent.metrics.hostname), definition([['Platform', agent.metrics.platform + ' ' + agent.metrics.release], ['Terakhir terlihat', date(agent.lastSeenAt)], ['Memori bebas', (agent.metrics.freeMemoryBytes / 1024 ** 3).toFixed(1) + ' GiB'], ['Uptime', Math.floor(agent.metrics.uptimeSeconds / 3600) + ' jam']]), el('meter', { min: 0, max: agent.metrics.totalMemoryBytes, value: agent.metrics.totalMemoryBytes - agent.metrics.freeMemoryBytes, 'aria-label': 'Memori terpakai' }), el('p', { class: 'hint' }, 'Observasi koneksi, bukan bukti semua script berjalan.'), button('Baca usage Codex', () => showUsage(), '', 'spark'))) : [empty('Menunggu Agent', 'Jalankan Agent di Windows untuk melihat mesin Anda.', 'server')])));
 }
+else if (view === 'codex') { main.append(codexAccount()); }
 else if (view === 'tasks') {
     main.append(taskTable(), changes());
 } }
@@ -210,6 +211,7 @@ async function refresh() {
         if (!authenticated)
             return;
         state = data;
+        if(view==='codex'&&data.codexAuth?.enabled){const authView=await api('codex/auth');if(!authenticated)return;if(view==='codex')state.codexAuth=authView;}
         for (const id of [...pendingChanges]) {
             const change = state.changes.find(item => item.request.id === id);
             if (change && change.status !== 'pending') {
@@ -302,3 +304,51 @@ catch {
 } })();
 setInterval(() => { if (authenticated && !document.hidden)
     void refresh(); }, 5000);
+
+let authSubmitting=false, authRetry=null;
+const authMessages={OK:'Pemeriksaan selesai.',ALREADY_CONNECTED:'Codex sudah terhubung. Gunakan Ganti akun jika ingin memakai akun lain.',SAME_ACCOUNT:'Login selesai, tetapi akun yang terhubung masih akun yang sama.',BUSY:'Masih ada investigasi atau proses Codex yang belum selesai. Tunggu atau batalkan investigasinya dahulu.',DISABLED:'Modul autentikasi belum diaktifkan pada Agent.',UNSUPPORTED:'Versi/config Codex belum mendukung alur ini atau penyimpanan credential tidak persisten.',NOT_AUTHENTICATED:'Codex belum login. Hubungkan akun untuk melanjutkan.',UNSUPPORTED_ACCOUNT:'Konfigurasi Codex ini tidak memakai autentikasi ChatGPT yang didukung.',DEVICE_LOGIN_UNAVAILABLE:'Device-code login belum tersedia. Periksa pengaturan keamanan akun atau izin workspace ChatGPT.',LOGIN_FAILED:'Otorisasi belum berhasil. Anda dapat memulai percobaan baru.',LOGIN_EXPIRED:'Percobaan login kedaluwarsa. Mulai login baru.',CANCELLED:'Percobaan dibatalkan. Periksa status akun aktual di atas.',INTERRUPTED:'Percobaan terputus saat Agent berhenti. Periksa akun sebelum mencoba lagi.',PROCESS_UNKNOWN:'Proses Codex belum dapat dipastikan berhenti. Pemeriksaan lokal RDP diperlukan.',NOT_ACCEPTED:'Agent tidak menerima permintaan ini. Tidak diulang otomatis; mulai permintaan baru bila diperlukan.',LEDGER_LOST:'Jurnal operasi tidak ditemukan pada Agent. Perlu pemeriksaan lokal sebelum mutasi akun berikutnya.',RPC_FAILED:'Codex belum dapat menyelesaikan pemeriksaan. Detail credential tidak dikirim.',CONFIGURATION:'Codex menolak konfigurasi lokal. Login tidak otomatis berarti investigasi dapat berjalan.',NETWORK:'Codex mengalami kendala koneksi. Ini belum membuktikan akun tidak aktif.',RATE_LIMIT:'Batas penggunaan terdeteksi. Akun tetap terhubung; periksa usage.',POLICY:'Kebijakan lokal atau akun menolak operasi. Periksa izin tanpa melonggarkan sandbox.',IDENTITY_UNAVAILABLE:'Login terbaca, tetapi identitas belum dapat diverifikasi.',IDENTITY_CHANGED:'Identitas akun berubah selama pemeriksaan. Periksa kembali akun aktif.',TEST_FAILED:'Uji model belum berhasil. Ini bukan bukti login gagal.'};
+const authActions={check:'Periksa akun',connect:'Hubungkan akun',switch:'Ganti akun',logout:'Logout Codex',test:'Uji Codex'};
+const authPhases={pending:'Menunggu pengiriman',preparing:'Mempersiapkan',logging_out:'Melepaskan akun lama',waiting_user:'Menunggu otorisasi Anda',verifying:'Memverifikasi akun',succeeded:'Selesai',failed:'Gagal',cancelled:'Dibatalkan',expired:'Kedaluwarsa',interrupted:'Terputus',unknown:'Perlu rekonsiliasi'};
+function codexAccount(){
+ const auth=state?.codexAuth;
+ if(!auth?.enabled)return el('div',{class:'box'},empty('Modul akun Codex belum diaktifkan','Aktifkan modul pada Controller dan Agent untuk mengelola login dari dashboard.','shield'));
+ const current=auth.state, operations=auth.operations??[];
+ const active=operations.find(item=>!['succeeded','failed','cancelled','expired','interrupted'].includes(item.status));
+ const label=auth.busy?'Operasi Codex sedang berlangsung':current?.status==='signed_in'?current.readiness==='ready'?'Siap digunakan':current.readiness==='limited'?'Terhubung · limit tercapai':'Terhubung · belum siap diuji':current?.status==='signed_out'?'Belum login':current?.status==='switching'?'Sedang mengganti akun':'Belum terverifikasi';
+ const box=el('section',{class:'box auth-card'},el('div',{class:'section-head'},el('div',{},el('p',{class:'eyebrow'},'CHATGPT ON YOUR RDP'),el('h2',{},current?.accountMasked??'Akun Codex')),badge(auth.busy?'pending':current?.status==='signed_in'?'running':'unknown',label)),
+ definition([['Agent',state.agentId],['Plan',current?.plan??'Belum diketahui'],['Pemeriksaan terakhir',date(current?.checkedAt)],['Akses',auth.agentOnline?'Agent online':'Agent offline']]),
+ el('p',{class:'hint'},'Sesi Codex mengikuti akun Windows dan credential store Agent. API dan script PHP tetap berjalan saat akun diganti.'));
+ if(!auth.agentOnline)box.append(el('div',{class:'banner'},'Agent offline. Informasi akun adalah data terakhir; tindakan login belum tersedia.'));
+ else if(!auth.agentSupported)box.append(el('div',{class:'banner'},'Agent belum mengirim capability codex.auth. Perbarui dan aktifkan modul autentikasi pada RDP sekali.'));
+ if(auth.stale&&current)box.append(el('p',{class:'hint'},'Status terakhir belum diverifikasi ulang atau sudah lama. Gunakan Periksa akun.'));
+ if(current?.error)box.append(el('div',{class:'banner'},authMessages[current.error]??'Pemeriksaan belum selesai.'));
+ const actions=el('div',{class:'auth-actions'});
+ for(const action of ['check','connect','switch','logout','test']){
+  const node=button(authActions[action],()=>authOperation(action),action==='connect'?'primary':action==='logout'?'danger':'',action==='check'?'refresh':action==='test'?'spark':'shield');
+  node.disabled=!auth.available||auth.busy||authSubmitting||(action==='test'&&current?.status!=='signed_in')||(action==='connect'&&current?.status==='signed_in');actions.append(node);
+ }
+ box.append(actions,el('p',{class:'hint'},'Uji Codex memakai satu permintaan model singkat dari limit akun. Uji ini tidak membaca source project. Login berhasil dan uji model berhasil ditampilkan terpisah.'));
+ if(active){
+  box.append(el('div',{class:'task-box'},el('strong',{},authActions[active.command.action]+' · '+(authPhases[active.status]??active.status)),el('span',{class:'mono'},active.command.id),el('div',{},'Berlaku sampai '+date(active.command.expiresAt)),active.cancelRequested?el('p',{class:'hint'},'Pembatalan diminta; menunggu verifikasi Agent.'):null));
+  if(active.status==='unknown')box.append(el('p',{class:'hint'},authMessages[active.code]??'Hasil pengiriman belum terverifikasi. Menunggu sinkronisasi Agent.'));
+  else{const cancel=button('Batalkan percobaan',async()=>{try{const result=await post('codex/auth/'+active.command.id+'/cancel');if(!result.requested){toast('Percobaan sudah selesai atau tidak lagi dapat dibatalkan.');await refresh();return;}if(state?.codexAuth)delete state.codexAuth.challenge;toast('Pembatalan diminta. Tunggu hasil Agent.');await refresh();}catch(error){toast(error.message);}},'danger','close');cancel.disabled=!auth.available||active.cancelRequested;box.append(cancel);}
+ }
+ const challenge=auth.challenge;
+ if(challenge&&active?.status==='waiting_user'&&!active.cancelRequested&&challenge.operationId===active.command.id&&challenge.verificationUrl==='https://auth.openai.com/codex/device'&&Date.parse(challenge.expiresAt)>Date.now()){
+  box.append(el('div',{class:'device-card'},el('p',{class:'eyebrow'},'SELESAIKAN DI BROWSER ANDA'),el('h3',{},'Hubungkan akun ChatGPT Anda'),el('p',{class:'muted'},'Buka halaman resmi, login menggunakan akun yang ingin dipakai, lalu masukkan kode sekali pakai ini.'),el('div',{class:'device-code',role:'text','aria-label':'Kode otorisasi sekali pakai'},challenge.userCode),el('a',{class:'button primary',href:challenge.verificationUrl,target:'_blank',rel:'noopener noreferrer'},'Buka halaman otorisasi',icon('arrow')),el('p',{class:'hint'},'Bisa diselesaikan dari browser Mac. Jangan membagikan kode ini. Kode tidak disimpan pada histori atau database aplikasi.')));
+ }
+ const history=el('section',{class:'changes'},sectionHead('Riwayat autentikasi'));
+ for(const row of operations.slice(0,10))history.append(el('div',{class:'change-card'},el('div',{},el('strong',{},authActions[row.command.action]),el('p',{},date(row.createdAt)+' · '+row.command.id.slice(0,8)),row.code&&row.code!=='OK'?el('p',{},authMessages[row.code]??row.code):null,row.result?.identityChanged===false&&row.command.action==='switch'?el('p',{},'Identitas akun sama dengan sebelum pergantian.'):null),badge(row.status,authPhases[row.status]??row.status)));
+ return el('div',{},box,operations.length?history:null);
+}
+async function authOperation(action,confirmed=false){
+ if(authSubmitting)return;
+ if(['switch','logout'].includes(action)&&!confirmed){
+  drawer={kind:'auth-confirm'};openPanel('CODEX ACCOUNT',authActions[action],state?.codexAuth?.state?.accountMasked??'Akun Codex pada RDP');
+  $('panel').append(el('div',{class:'panel-body'},el('p',{class:'muted'},action==='switch'?'Akun Codex lama pada RDP akan dikeluarkan. Anda perlu menyelesaikan otorisasi akun baru di browser. Jika dibatalkan atau gagal, akun lama tidak dipulihkan otomatis.':'Logout akan mengeluarkan akun Codex yang digunakan Agent di RDP. Ini bukan logout global pada perangkat lain.'),el('p',{class:'hint'},'Investigasi aktif harus selesai atau dibatalkan dahulu. API dan PHP tidak dihentikan.'),el('div',{class:'panel-footer'},button('Batal',closePanel),button('Ya, '+authActions[action].toLowerCase(),()=>authOperation(action,true),'danger','check'))));return;
+ }
+ authSubmitting=true;if(view==='codex')render();
+ const request=authRetry?.action===action?{...authRetry,confirmed}:{id:crypto.randomUUID(),action,confirmed};authRetry=request;
+ try{const result=await post('codex/auth',request);authRetry=null;closePanel();toast('Permintaan '+authActions[action].toLowerCase()+' tersimpan. Tunggu respons Agent.');if(state?.codexAuth){state.codexAuth.busy=!['succeeded','failed','cancelled','expired','interrupted'].includes(result.status);}await refresh();}
+ catch(error){toast(error.message);}finally{authSubmitting=false;if(view==='codex')render();}
+}

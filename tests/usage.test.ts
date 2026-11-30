@@ -113,4 +113,18 @@ describe('usage requests, caching and failure handling', () => {
     service.accept('rdp-01', requestId(), { ok: true, usage: { ...sample(), fetchedAt: new Date(Date.now() - 120_000).toISOString() } });
     expect((await result).error).toBe('INVALID_RESPONSE');
   });
+  it('discards both cached and delayed usage when an account operation or generation changes', async () => {
+    const { service, requestId, send } = fixture();
+    const old = service.read('rdp-01'); const oldId = requestId();
+    service.authGate('rdp-01', true, 'generation-old');
+    expect((await old).error).toBe('UNAVAILABLE');
+    expect((await service.read('rdp-01')).usage).toBeUndefined();
+    service.authGate('rdp-01', false, 'generation-new');
+    service.accept('rdp-01', oldId, { ok: true, usage: sample() });
+    const fresh = service.read('rdp-01'); expect(send).toHaveBeenCalledTimes(2);
+    service.accept('rdp-01', requestId(), { ok: true, usage: sample() }); await fresh;
+    service.authGate('rdp-01', false, 'another-generation');
+    const next = service.read('rdp-01'); expect(send).toHaveBeenCalledTimes(3);
+    service.close(); expect((await next).usage).toBeUndefined();
+  });
 });

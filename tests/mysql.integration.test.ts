@@ -26,6 +26,9 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
       await pool.execute('DELETE e FROM raa_task_events e JOIN raa_tasks t ON t.id=e.task_id WHERE t.agent_id=?',[agentId]);
       await pool.execute('DELETE a FROM raa_approvals a JOIN raa_tasks t ON t.id=a.task_id WHERE t.agent_id=?',[agentId]);
       await pool.execute('DELETE a FROM raa_audit_logs a JOIN raa_tasks t ON t.id=a.task_id WHERE t.agent_id=?',[agentId]);
+      await pool.execute('DELETE a FROM raa_audit_logs a JOIN raa_codex_auth_operations o ON o.id=a.codex_auth_operation_id WHERE o.agent_id=?',[agentId]);
+      await pool.execute('DELETE FROM raa_codex_auth_operations WHERE agent_id=?',[agentId]);
+      await pool.execute('DELETE FROM raa_codex_auth_state WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_tasks WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_registry_changes WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_scripts WHERE agent_id=?',[agentId]);
@@ -83,5 +86,22 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
     expect((await store.registryChanges(agentId,actor))[0]?.result?.code).toBe('INVALID_SCRIPT');
     const next = await store.create(actor,agentId,payload,'registry-released:'+randomUUID());expect(next.status).toBe('queued');
     await pool.execute('UPDATE raa_tasks SET expires_at=? WHERE id=?',[Date.now()-1,next.id]);await store.recover(agentId);
+  });
+  it('reserves account operations, persists ordered results, and never replays a dispatched login',async()=>{
+    const auth=store.auth;const command={id:randomUUID(),actorId:actor,action:'connect' as const,expiresAt:new Date(Date.now()+600000).toISOString()};
+    const first=await auth.create(agentId,command);expect(first.status).toBe('pending');
+    expect((await auth.create(agentId,command)).command).toEqual(command);
+    await expect(auth.create(agentId,{...command,id:randomUUID()})).rejects.toThrow('CODEX_BUSY');
+    await expect(store.create(actor,agentId,{...payload,action:'analyze',prompt:'Inspect logs'},'auth-blocked:'+randomUUID())).rejects.toThrow('CODEX_BUSY');
+    expect(await auth.claim(agentId,actor)).toEqual(command);expect(await auth.claim(agentId,actor)).toBeUndefined();
+    const state={generation:randomUUID(),status:'signed_in' as const,readiness:'unchecked' as const,checkedAt:new Date().toISOString(),accountMasked:'a***@e***.test',fingerprint:'f'.repeat(64),plan:'plus' as const};
+    const event={command,status:'succeeded' as const,code:'OK' as const,sequence:2,state,observedAt:new Date().toISOString()};
+    expect(await auth.progress(agentId,event)).toBe(true);expect(await auth.progress(agentId,event)).toBe(true);
+    expect((await auth.state(agentId)).activeOperationId).toBeUndefined();expect(await auth.operations(agentId,'wrong-owner')).toEqual([]);
+    const newer={...state,generation:randomUUID(),status:'signed_out' as const};await auth.snapshot(agentId,newer,[],Date.now()+1000);
+    await auth.progress(agentId,{...event,sequence:1});expect((await auth.state(agentId)).state?.generation).toBe(newer.generation);
+    const [audit]=await pool.query('SELECT outcome FROM raa_audit_logs WHERE codex_auth_operation_id=?',[command.id]);expect(JSON.stringify(audit)).toContain('succeeded');
+    const lost={...command,id:randomUUID()};await auth.create(agentId,lost);await auth.claim(agentId,actor);await auth.deliveryUnknown(agentId,lost.id);
+    await auth.snapshot(agentId,newer,[lost.id],Date.now()+2000);expect((await auth.get(agentId,actor,lost.id))?.code).toBe('LEDGER_LOST');expect((await auth.state(agentId)).activeOperationId).toBe(lost.id);expect(await auth.claim(agentId,actor)).toBeUndefined();
   });
 });

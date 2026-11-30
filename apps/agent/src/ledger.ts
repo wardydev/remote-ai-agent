@@ -2,7 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { mutating, terminalStatuses, type ScriptTask, type TaskEventPayload, type TaskResult } from '@remote/protocol';
+import { mutating, terminalStatuses,authTerminal,codexAuthStateSchema,codexAuthProgressSchema, type ScriptTask, type TaskEventPayload, type TaskResult,type CodexAuthState,type CodexAuthProgress } from '@remote/protocol';
+export interface LocalAuthOperation {progress:CodexAuthProgress;identity:ProcessIdentity|null;ack:number}
 
 export interface ProcessIdentity { pid: number; createdAt: string; executable: string; parentPid: number }
 export interface ManagedProcess { key: string; taskId: string; identity: ProcessIdentity | null; children: ProcessIdentity[]; status: 'running' | 'stopped' | 'unknown'; configurationHash?: string }
@@ -25,15 +26,18 @@ export class ExecutionLedger {
       CREATE TABLE IF NOT EXISTS analysis_jobs(task_id TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS analysis_context(context_key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS registry_changes(id TEXT PRIMARY KEY,value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS codex_auth_state(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS codex_auth_operations(id TEXT PRIMARY KEY,value TEXT NOT NULL);
       INSERT OR IGNORE INTO schema_migrations VALUES(1);`);
     try { this.transaction(() => {
       const version = this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number };
-      if (version.version > 3) throw new Error('Ledger schema is newer than this Agent');
+      if (version.version > 4) throw new Error('Ledger schema is newer than this Agent');
       const previous = this.db.prepare('SELECT expires_at FROM runtime_owner WHERE id=1').get() as { expires_at: number } | undefined;
       if (previous && previous.expires_at > Date.now()) throw new Error('Another Agent owns this ledger; wait for lease expiry');
       this.db.prepare('INSERT OR REPLACE INTO runtime_owner VALUES(1,?,?)').run(this.owner, Date.now() + 30_000);
       this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(2)');
       this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(3)');
+      this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(4)');
       this.db.exec("UPDATE execution_ledger SET status='unknown' WHERE status IN ('accepted','running')");
     }); } catch (error) { this.db.close(); throw error; }
   }
@@ -150,6 +154,20 @@ export class ExecutionLedger {
     const row = this.db.prepare('SELECT value FROM analysis_context WHERE context_key=?').get(key) as { value: string } | undefined;
     return row?.value;
   }
+  hasAnalysis():boolean{return !!this.db.prepare("SELECT id FROM execution_ledger WHERE action='analyze' AND status IN ('accepted','running','unknown') LIMIT 1").get();}
+  clearAnalysisContexts():void{this.assertOwner();this.db.exec('DELETE FROM analysis_context');}
+  authState(value?:CodexAuthState):CodexAuthState|undefined{
+    this.assertOwner();if(value)this.db.prepare('INSERT OR REPLACE INTO codex_auth_state VALUES(1,?)').run(JSON.stringify(codexAuthStateSchema.parse(value)));
+    const row=this.db.prepare('SELECT value FROM codex_auth_state WHERE id=1').get() as {value:string}|undefined;return row?codexAuthStateSchema.parse(JSON.parse(row.value)):undefined;
+  }
+  authOperation(id:string,value?:LocalAuthOperation):LocalAuthOperation|undefined{
+    this.assertOwner();if(value){codexAuthProgressSchema.parse(value.progress);this.db.prepare('INSERT OR REPLACE INTO codex_auth_operations VALUES(?,?)').run(id,JSON.stringify(value));}
+    const row=this.db.prepare('SELECT value FROM codex_auth_operations WHERE id=?').get(id) as {value:string}|undefined;return row?JSON.parse(row.value):undefined;
+  }
+  authOperations():LocalAuthOperation[]{return (this.db.prepare('SELECT value FROM codex_auth_operations ORDER BY rowid').all() as {value:string}[]).map(row=>JSON.parse(row.value));}
+  authPending():LocalAuthOperation[]{return this.authOperations().filter(row=>!authTerminal(row.progress.status));}
+  authOutbox():CodexAuthProgress[]{return this.authOperations().filter(row=>row.progress.sequence>row.ack).slice(0,20).map(row=>row.progress);}
+  authAck(id:string,sequence:number):void{const row=this.authOperation(id);if(row&&sequence<=row.progress.sequence)this.authOperation(id,{...row,ack:Math.max(row.ack,sequence)});}
   close(): void {
     this.db.prepare('DELETE FROM runtime_owner WHERE id=1 AND owner=?').run(this.owner);
     this.db.close();

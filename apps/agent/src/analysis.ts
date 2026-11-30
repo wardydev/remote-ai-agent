@@ -13,14 +13,14 @@ import { analysisFailure } from './analysis-diagnostics.js';
 
 // Each turn receives evidence as data, never access to the live project. No CLI
 // fallback relaxes these restrictions if an installed version rejects them.
-export function analysisArguments(): string[] {
+export function analysisArguments(credentialStore?:'file'|'auto'|'keyring'): string[] {
   return ['--ask-for-approval','never','exec','--ignore-user-config','--strict-config','--ephemeral','--json','--skip-git-repo-check',
     '-c','default_permissions="remote-analysis"',
     '-c','permissions.remote-analysis.extends=":read-only"',
     '-c','permissions.remote-analysis.filesystem={ ":root"="deny", ":minimal"="read", ":workspace_roots"="read" }',
     '-c','permissions.remote-analysis.network.enabled=false',
     '-c','features.shell_tool=false','-c','features.multi_agent=false','-c','features.plugins=false',
-    '-c','features.computer_use=false','-c','web_search="disabled"','-'];
+    '-c','features.computer_use=false','-c','web_search="disabled"',...(credentialStore?['-c',`cli_auth_credentials_store="${credentialStore}"`]:[]),'-'];
 }
 export function analysisEnvironment(): NodeJS.ProcessEnv {
   const allowed = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|SYSTEMDRIVE|TEMP|TMP|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|HOME|LANG|TZ|CODEX_HOME)$/i;
@@ -50,7 +50,8 @@ export class CodexAnalysis {
   private stopping = false;
   constructor(private readonly registry: ScriptRegistry,private readonly ledger: ExecutionLedger,private readonly logs: WorkerLogs,
     directory: string,private readonly secrets: string[],private readonly executable?: string,
-    private readonly inspector: ProcessInspector = new NativeProcessInspector(),private readonly launch: typeof spawn = spawn) {
+    private readonly inspector: ProcessInspector = new NativeProcessInspector(),private readonly launch: typeof spawn = spawn,
+    private readonly authContext?:()=>{generation:string;credentialStore?:'file'|'auto'|'keyring'}|undefined) {
     this.root = path.join(directory,'analysis'); mkdirSync(this.root,{ recursive: true,mode: 0o700 });
   }
   cancel(id: string,actor: string): void {
@@ -97,7 +98,8 @@ export class CodexAnalysis {
     let directory: string | undefined;
     try {
       const evidence = sourceEvidence(this.registry,project.id,this.secrets);
-      const contextKey = `${task.actorId}:${project.id}/${task.payload.scriptId}`;
+      const auth=this.authContext?.();
+      const contextKey = `${auth?auth.generation+':':''}${task.actorId}:${project.id}/${task.payload.scriptId}`;
       const previous = this.ledger.analysisContext(contextKey);
       const parsed = previous ? JSON.parse(previous) as { hash: string; summary: string } : undefined;
       const key = `${project.id}/${task.payload.scriptId}`;
@@ -133,7 +135,7 @@ export class CodexAnalysis {
     } catch { return analysisFailure({ exitCode: null,diagnostics: '',spawnError: 'ENOENT' }); }
     this.ledger.analysisJob(task.id,{ identity: null,directory });
     let child: ChildProcessWithoutNullStreams;
-    try { child = this.launch(executable,analysisArguments(),{ cwd: directory,shell: false,windowsHide: true,detached: true,env: analysisEnvironment(),stdio: ['pipe','pipe','pipe'] }) as ChildProcessWithoutNullStreams; }
+    try { child = this.launch(executable,analysisArguments(this.authContext?.()?.credentialStore),{ cwd: directory,shell: false,windowsHide: true,detached: true,env: analysisEnvironment(),stdio: ['pipe','pipe','pipe'] }) as ChildProcessWithoutNullStreams; }
     catch (error) { this.ledger.clearAnalysisJob(task.id); return analysisFailure({ exitCode: null,diagnostics: '',spawnError: (error as NodeJS.ErrnoException).code ?? 'UNKNOWN' }); }
     let identity: ProcessIdentity | undefined; let report = ''; let buffer = ''; let bytes = 0; let closed = false; let spawnError: string | undefined;
     let diagnostics = ''; let failedTurn = false; let terminationSignal: string | undefined;

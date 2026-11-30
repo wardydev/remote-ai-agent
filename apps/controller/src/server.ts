@@ -9,6 +9,7 @@ import { TaskService } from './tasks.js';
 import type { TaskStore } from './task-store.js';
 import { RegistryManagement,TelemetryCache } from './registry-management.js';
 import { installDashboard } from './dashboard.js';
+import { CodexAuthService } from './codex-auth-service.js';
 
 export function validAgentCredentials(expectedId: string, expectedToken: string, id: string | undefined, authorization: string | undefined): boolean {
   if (id !== expectedId || !authorization?.startsWith('Bearer ')) return false;
@@ -33,11 +34,14 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   const tasks = taskStore ? new TaskService(taskStore,registry,config.AGENT_ID,config.AGENT_TOKEN,send,config.TELEGRAM_OWNER_ID) : undefined;
   const registryManagement = taskStore ? new RegistryManagement(taskStore,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID ?? '',send) : undefined;
   const telemetry = new TelemetryCache();
-  if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage });
+  const codexAuth=config.CODEX_AUTH_ENABLED==='true'&&taskStore?.auth?new CodexAuthService(taskStore.auth,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID!,send,usage):undefined;
+  if(tasks&&codexAuth)tasks.authGuard=async()=>{const state=await codexAuth.store.state(config.AGENT_ID);return !state.activeOperationId&&state.state?.status==='signed_in';};
+  if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage,codexAuth });
   const taskTimer = setInterval(() => { void tasks?.tick().catch(() => app.log.error('Task queue operation failed; no task automatically replayed')); },1000);
   taskTimer.unref();
   const registryTimer = setInterval(() => { void registryManagement?.tick().catch(() => app.log.error('Registry queue operation failed')); },2000);
   registryTimer.unref();
+  const authTimer=setInterval(()=>{void codexAuth?.tick().catch(()=>app.log.error('Codex auth persistence unavailable'));},1000);authTimer.unref();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES, perMessageDeflate: false });
 
   // Deliberately contains no registry, credentials, or machine metrics.
@@ -84,6 +88,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
           clearTimeout(registrationTimeout);
           const previous = sockets.get(agentId);
           if (previous) {
+            codexAuth?.disconnect();
             usage.disconnect(agentId);
             void tasks?.disconnect().catch(() => app.log.error('Could not persist replaced Agent state'));
           }
@@ -99,7 +104,17 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         }
         if (sockets.get(agentId) !== ws) { ws.close(1008, 'Connection superseded'); return; }
         lastSeen = Date.now();
-        if (event.type === 'script.telemetry') {
+        if(event.type==='codex.auth.progress'||event.type==='codex.auth.snapshot'||event.type==='codex.auth.challenge'){
+          if(!codexAuth||!registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('codex.auth')))return;
+          if(pendingEvents>=100){ws.close(1013,'Persistence backpressure');return;}pendingEvents++;
+          durableEvents=durableEvents.then(async()=>{
+            if(ws.readyState!==WebSocket.OPEN||sockets.get(agentId)!==ws)return;
+            if(event.type==='codex.auth.progress'){
+              if(await codexAuth.progress(event.payload))send(agentId,{version:1,messageId:randomUUID(),agentId,timestamp:new Date().toISOString(),type:'codex.auth.ack',payload:{operationId:event.payload.command.id,sequence:event.payload.sequence}});
+            }else if(event.type==='codex.auth.snapshot')await codexAuth.snapshot(event.payload.state,event.payload.notFound,Date.parse(event.timestamp));
+            else await codexAuth.acceptChallenge(event.payload);
+          }).catch(()=>app.log.error('Codex auth event not acknowledged; raw payload omitted')).finally(()=>{pendingEvents--;});
+        }else if (event.type === 'script.telemetry') {
           if (registry.list().some(agent => agent.id === agentId && agent.capabilities?.includes('script.telemetry'))) telemetry.accept(event.payload);
         } else if (event.type === 'script.registry' || event.type === 'task.event' || event.type === 'registry.result') {
           if (!tasks) return;
@@ -132,6 +147,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         if (sockets.get(agentId) === ws) {
           sockets.delete(agentId);
           registry.disconnect(agentId);
+          codexAuth?.disconnect();
           usage.disconnect(agentId);
           void tasks?.disconnect().catch(() => app.log.error('Could not persist disconnected task state'));
           app.log.info({ agentId }, 'Agent disconnected');
@@ -144,10 +160,11 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
     usage.close();
     clearInterval(taskTimer);
     clearInterval(registryTimer);
+    clearInterval(authTimer);await codexAuth?.close();
     await registryManagement?.close();
     await tasks?.close();
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
   });
-  return { app, registry, usage, tasks,registryManagement,telemetry };
+  return { app, registry, usage, tasks,registryManagement,telemetry,codexAuth };
 }
