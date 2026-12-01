@@ -524,3 +524,7 @@ Definition of Done: all FR acceptance criteria and critical security/reliability
 ## 20. Final architecture decisions
 
 VPS Controller + Windows Agent; one TypeScript monorepo, independent deployments; MySQL central and SQLite local; BotFather/grammY Telegram; DeepInfra STT and intent on demand; Codex CLI local; outbound WSS; durable task queue; registered scripts; approval and local policy; manual production deployment. No fundamental architectural blocker identified, but implementation feasibility remains conditional on Phase 0 results.
+
+## Penyesuaian asisten operasional Kids
+
+Owner dipanggil Dad, agent Kids; respons singkat Inggris/Indonesia, hasil teknis via Detail. Project dipilih eksplisit, context historis dipisahkan per owner/project/service; approval pending project lain dibatalkan saat pindah. LLM summarizer hanya presentasi, tidak mengubah otorisasi/status. Prioritas kontrol proses, investigasi dan perbaikan minor. Apply/rollback membutuhkan approval baru, verifikasi diff dan proses berhenti; backup privat dan penolakan edit manual. Partial failure memerlukan review operator. Tidak ada automatic commit/push/restart/DB rollback; penggunaan maintenance berulang masih memerlukan pencatatan perubahan Git melalui workflow biasa. Diagnostik script-plan menyebut tahap/field tanpa raw secret. Kesiapan Windows dan database harus dibuktikan end-to-end, terpisah dari kelulusan unit test.

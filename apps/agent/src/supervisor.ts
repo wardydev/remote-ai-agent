@@ -23,7 +23,7 @@ export class ScriptSupervisor {
   async execute(task: ScriptTask): Promise<void> {
     if (this.ledger.get(task.id)) { this.ledger.replay(task.id); return; }
     if (Date.parse(task.expiresAt) <= Date.now()) { this.ledger.reject(task, { code: 'EXPIRED' }); return; }
-    if (Date.parse(task.expiresAt) > Date.now()+(['code','verify','service-test','discard','script-run'].includes(task.payload.action)?660_000:180_000)) { this.ledger.reject(task, { code: 'POLICY_DENIED' }); return; }
+    if (Date.parse(task.expiresAt) > Date.now()+(['code','verify','service-test','discard','script-run','apply','rollback'].includes(task.payload.action)?660_000:180_000)) { this.ledger.reject(task, { code: 'POLICY_DENIED' }); return; }
     if (task.payload.configRevision !== this.registry.snapshot.configRevision) { this.ledger.reject(task, { code: 'CONFIG_CHANGED' }); return; }
     if (!this.registry.get(task.payload.projectId, task.payload.scriptId) || !validApproval(task, this.secret)) {
       this.ledger.reject(task, { code: 'POLICY_DENIED' }); return;
@@ -60,7 +60,7 @@ export class ScriptSupervisor {
           break;
         }
         case 'start': result = await this.start(task, key); break;
-        case 'script-plan': case 'script-run': case 'plan': case 'code': case 'verify': case 'discard': case 'service-test': case 'analyze': result = this.analyze ? await this.analyze(task) : { code: 'POLICY_DENIED' }; break;
+        case 'script-plan': case 'script-run': case 'apply': case 'rollback': case 'plan': case 'code': case 'verify': case 'discard': case 'service-test': case 'analyze': result = this.analyze ? await this.analyze(task) : { code: 'POLICY_DENIED' }; break;
         case 'stop': result = await this.stopAll(task,plan); break;
         case 'restart': {
           const stopped = await this.stopAll(task,plan);
@@ -175,7 +175,7 @@ export class ScriptSupervisor {
       const task = this.ledger.get(id);
       if (!task || this.active.has(`${task.task.payload.projectId}/${task.task.payload.scriptId}`)) continue;
       if (task.status !== 'unknown') { this.ledger.replay(id); continue; }
-      if (['analyze','plan','code','script-plan','verify','service-test','discard','script-run'].includes(task.task.payload.action)) continue; // Analysis runner owns interruption reconciliation.
+      if (['analyze','plan','code','script-plan','verify','service-test','discard','script-run','apply','rollback'].includes(task.task.payload.action)) continue; // Analysis runner owns interruption reconciliation.
       const key = `${task.task.payload.projectId}/${task.task.payload.scriptId}`;
       const managed = this.ledger.process(key);
       if (task.task.payload.action === 'logs') {

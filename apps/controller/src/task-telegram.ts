@@ -1,6 +1,7 @@
 import { InlineKeyboard, type Bot, type Context } from 'grammy';
 import { resourceId } from '@remote/protocol';
 import type { TaskService } from './tasks.js';
+import {kidsTask} from './kids.js';
 import { formatTask } from './tasks.js';
 import type { TaskRecord } from './task-store.js';
 
@@ -8,16 +9,21 @@ export function workflowKeyboard(task:TaskRecord):InlineKeyboard|undefined {
   if(task.cancelRequested)return;
   if(task.status==='awaiting_approval'&&task.approvalId)return new InlineKeyboard().text(task.payload.action==='script-run'?'Setujui Eksekusi Script':task.payload.action==='code'?'Setujui & Mulai Coding':task.payload.action==='service-test'?'Setujui Pengujian':'Setujui Verifikasi',`ap:${task.approvalId}:yes`).text('Tolak',`ap:${task.approvalId}:no`);
   if(task.status==='completed'&&task.result?.code==='SCRIPT_PLAN_READY')return new InlineKeyboard().text('Tinjau Eksekusi Script',`sr:${task.id}`);
+  if(task.status==='completed'&&task.result?.code==='CHANGE_APPLIED')return new InlineKeyboard().text('Tinjau Pemulihan Kode',`wf:${task.id}:rollback`);
   if(task.status==='completed'&&task.result?.code==='PLAN_READY')return new InlineKeyboard().text('Tinjau approval coding',`wf:${task.id}:code`);
-  if(task.status==='completed'&&task.result?.code==='CODE_READY')return new InlineKeyboard().text('Siapkan pengujian worktree',`wf:${task.id}:verify`).text('Tinjau Buang Worktree',`wf:${task.id}:discard`);
+  if(task.status==='completed'&&task.result?.code==='CODE_READY')return new InlineKeyboard().text('Siapkan pengujian worktree',`wf:${task.id}:verify`).text('Terapkan (proses harus berhenti)',`wf:${task.id}:apply`).row().text('Tinjau Buang Worktree',`wf:${task.id}:discard`);
 }
+export function detailKeyboard(task:TaskRecord):InlineKeyboard {const keyboard=workflowKeyboard(task);return (keyboard?keyboard.row():new InlineKeyboard()).text('Detail',`dt:${task.id}`);}
 export async function replyTask(ctx: Context,task: TaskRecord,tasks: TaskService): Promise<void> {
-  const keyboard = workflowKeyboard(task);
-  const message = await ctx.reply(formatTask(task),{ reply_markup: keyboard });
+  const keyboard = detailKeyboard(task);
+  const message = await ctx.reply(kidsTask(task),{ reply_markup: keyboard });
   await tasks.store.notifyTarget(task.id,String(ctx.from!.id),String(ctx.chat!.id),message.message_id);
 }
 
 export function installTaskCommands(bot: Bot, tasks?: TaskService): void {
+  bot.callbackQuery(/^dt:([a-f0-9-]{36})$/i,async ctx=>{
+    const task=await tasks?.store.get(ctx.match[1]!,String(ctx.from.id));await ctx.answerCallbackQuery();if(task)await ctx.reply(formatTask(task),{reply_markup:detailKeyboard(task)});
+  });
   bot.command('tasks', async ctx => {
     if (!tasks) { await ctx.reply('Task persistence belum diaktifkan pada Controller.'); return; }
     try {
@@ -67,9 +73,9 @@ export function installTaskCommands(bot: Bot, tasks?: TaskService): void {
     try{const task=await tasks.prepareScriptRun(String(ctx.from.id),ctx.match[1]!);await ctx.answerCallbackQuery({text:'Tinjau command dan dampak, lalu setujui.'});await replyTask(ctx,task,tasks);}
     catch{await ctx.answerCallbackQuery({text:'Rencana tidak valid, sudah kedaluwarsa, atau Agent belum siap.'});}
   });
-  bot.callbackQuery(/^wf:([a-f0-9-]{36}):(code|verify|discard)$/i,async ctx=>{
+  bot.callbackQuery(/^wf:([a-f0-9-]{36}):(code|verify|discard|apply|rollback)$/i,async ctx=>{
     if(!tasks){await ctx.answerCallbackQuery({text:'Workflow belum aktif.'});return;}
-    try{const task=await tasks.prepareWorkflow(String(ctx.from.id),ctx.match[1]!,ctx.match[2] as 'code'|'verify'|'discard',String(ctx.update.update_id));await ctx.answerCallbackQuery({text:'Tinjau rencana dan setujui task berikut.'});await replyTask(ctx,task,tasks);}
+    try{const task=await tasks.prepareWorkflow(String(ctx.from.id),ctx.match[1]!,ctx.match[2] as 'code'|'verify'|'discard'|'apply'|'rollback',String(ctx.update.update_id));await ctx.answerCallbackQuery({text:'Tinjau rencana dan setujui task berikut.'});await replyTask(ctx,task,tasks);}
     catch{await ctx.answerCallbackQuery({text:'Rencana belum tersedia, kedaluwarsa, registry berubah, atau Agent belum siap.'});}
   });
   bot.callbackQuery(/^ap:([a-f0-9-]{36}):(yes|no)$/i, async ctx => {
@@ -77,7 +83,7 @@ export function installTaskCommands(bot: Bot, tasks?: TaskService): void {
     try {
       const task = await tasks.approve(ctx.match[1]!,String(ctx.from.id),ctx.match[2] === 'yes');
       await ctx.answerCallbackQuery({ text: task ? `Task: ${task.status}` : 'Approval kedaluwarsa atau sudah digunakan.' });
-      if (task) await ctx.editMessageText(formatTask(task), { reply_markup: { inline_keyboard: [] } });
+      if (task) await ctx.editMessageText(kidsTask(task), { reply_markup: detailKeyboard(task) });
     } catch { await ctx.answerCallbackQuery({ text: 'Approval belum diproses. Periksa koneksi Agent dan /tasks.' }); }
   });
 }
@@ -89,7 +95,7 @@ export async function deliverTaskNotifications(bot: Bot, tasks: TaskService, own
       continue;
     }
     try {
-      await bot.api.editMessageText(task.notifyChatId!,task.notifyMessageId!,formatTask(task), { reply_markup: workflowKeyboard(task)??{ inline_keyboard: [] } });
+      await bot.api.editMessageText(task.notifyChatId!,task.notifyMessageId!,await tasks.telegramText(task), { reply_markup: detailKeyboard(task) });
       await tasks.store.notified(task.id,task.version);
     } catch (error) {
       // A successful prior delivery whose DB acknowledgement failed is safe to

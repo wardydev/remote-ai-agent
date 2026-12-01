@@ -56,6 +56,14 @@ describe('approved code workflow with real isolated Git worktrees',()=>{
   const f=fixture();const plan=await f.workflow.run(f.task('plan'));expect((await f.workflow.run(f.task('code',plan.proposal))).code).toBe('CODE_READY');expect((await f.workflow.run(f.task('code',plan.proposal))).code).toBe('WORKFLOW_FAILED');
   const artifact=f.ledger.workflow('artifact:'+plan.proposal!.id);writeFileSync(path.join(artifact.workspace,'sum.cjs'),'manual revision');expect((await f.workflow.run(f.task('verify',plan.proposal))).code).toBe('WORKFLOW_FAILED');expect(f.runner).not.toHaveBeenCalled();
  });
+ it('requires verification and stopped workers, then applies and rolls back without overwriting manual edits',async()=>{
+  const f=fixture();const plan=await f.workflow.run(f.task('plan'));await f.workflow.run(f.task('code',plan.proposal));
+  expect((await f.workflow.run(f.task('apply',plan.proposal))).code).toBe('WORKFLOW_FAILED');
+  await f.workflow.run(f.task('verify',plan.proposal));f.ledger.saveProcess({key:'demo/worker',taskId:'worker',identity:null,children:[],status:'stopped'});
+  const applied=await f.workflow.run(f.task('apply',plan.proposal));expect(applied,JSON.stringify(applied)).toMatchObject({code:'CHANGE_APPLIED'});expect(readFileSync(path.join(f.project,'sum.cjs'),'utf8')).toBe(f.edited);
+  writeFileSync(path.join(f.project,'sum.cjs'),'manual edit');expect((await f.workflow.run(f.task('rollback',plan.proposal))).code).toBe('WORKFLOW_FAILED');expect(readFileSync(path.join(f.project,'sum.cjs'),'utf8')).toBe('manual edit');
+  writeFileSync(path.join(f.project,'sum.cjs'),f.edited);expect((await f.workflow.run(f.task('rollback',plan.proposal))).code).toBe('CHANGE_ROLLED_BACK');expect(readFileSync(path.join(f.project,'sum.cjs'),'utf8')).toBe(f.old);
+ });
  it('rejects a model edit outside the approved file list',async()=>{
   const f=fixture();const plan=await f.workflow.run(f.task('plan'));f.model.mockImplementationOnce(async(_task,options)=>options.complete(JSON.stringify({summary:'attempt',files:[{path:'sum.test.cjs',content:'bypass tests'}]})));
   const result=await f.workflow.run(f.task('code',plan.proposal));expect(result.code).toBe('WORKFLOW_FAILED');expect(readFileSync(path.join(f.project,'sum.test.cjs'),'utf8')).toContain('assert.equal');

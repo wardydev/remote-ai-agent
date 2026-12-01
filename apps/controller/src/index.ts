@@ -5,6 +5,7 @@ import { createController } from './server.js';
 import { createTelegramBot, telegramCommands } from './telegram.js';
 import { createDatabase, verifyDatabase } from './database.js';
 import { MySqlTaskStore } from './task-store.js';
+import {deepInfraSummary} from './kids.js';
 import { deliverTaskNotifications } from './task-telegram.js';
 import { DeepInfraSpeech } from './speech.js';
 import { cleanupVoiceTemporaryFiles } from './voice.js';
@@ -24,6 +25,7 @@ catch { console.error('Task database unavailable. Run db:migrate/db:verify from 
 if(config.VOICE_ENABLED==='true'&&taskStore){try{await cleanupVoiceTemporaryFiles();await taskStore.voice.recover(config.AGENT_ID);await taskStore.voice.prune(config.VOICE_RETENTION_DAYS,config.AGENT_ID);}catch{console.error('Voice storage/cleanup unavailable. No audio was processed.');await database?.end();process.exit(1);}}
 const { app, registry, usage, tasks,credentials } = createController(config,taskStore);
 const secrets = Object.entries(process.env).filter(([key]) => /TOKEN|PASSWORD|SECRET|API_KEY/i.test(key)).map(([,value]) => value ?? '');
+if(tasks&&config.DEEPINFRA_API_KEY)tasks.summarizer=deepInfraSummary(config.DEEPINFRA_API_KEY,config.DEEPINFRA_INTENT_MODEL,secrets);
 const intent = config.DEEPINFRA_INTENT_ENABLED === 'true' ? new DeepInfraIntent(config.DEEPINFRA_API_KEY!,config.DEEPINFRA_INTENT_MODEL,fetch,secrets) : undefined;
 const bot = config.TELEGRAM_ENABLED === 'true'
   ? createTelegramBot(config.TELEGRAM_BOT_TOKEN!, Number(config.TELEGRAM_OWNER_ID), registry, usage,

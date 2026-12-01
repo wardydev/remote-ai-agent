@@ -61,10 +61,20 @@ describe('task Telegram commands with fake delivery', () => {
   it('keeps a question about status detection in code as analysis rather than process status',async()=>{
     const f=fixture();await sequence(f)('/codex bot-check/api cek cara pengecekan patter status bot check chatgpt');expect(f.service.submit).toHaveBeenCalledWith('123','analyze','bot-check','api',50,expect.any(Number),expect.stringContaining('patter status'));
   });
+  it('does not silently cross the selected project, even with an explicit other-project command',async()=>{
+    const f=fixture();Object.assign(f.service.store,{activeProject:vi.fn(async()=> 'bot-check')});await sequence(f)('/codex other/api jelaskan source');expect(f.service.submit).not.toHaveBeenCalled();expect(f.calls.at(-1)?.payload.text).toContain('tidak berpindah project');
+  });
+  it('accepts the Kids prefix and keeps a follow-up on the last discussed service in the selected project',async()=>{
+    const f=fixture();const target=vi.fn(async()=> 'bot-login');Object.assign(f.service.store,{activeProject:vi.fn(async()=> 'bot-check'),discussionTarget:target});await sequence(f)('Kids, kenapa bisa begitu?');expect(target).toHaveBeenCalledWith('123','rdp-01','bot-check');expect(f.service.submit).toHaveBeenCalledWith('123','analyze','bot-check','bot-login',50,expect.any(Number),'kenapa bisa begitu?');
+  });
+  it('offers compact project-selection callbacks and persists the chosen project',async()=>{
+    const f=fixture();await f.bot.handleUpdate(f.message('/projects'));const keyboard=f.calls[0]?.payload.reply_markup as {inline_keyboard:Array<Array<{callback_data:string}>>};const data=keyboard.inline_keyboard[0]![0]!.callback_data;expect(data.length).toBeLessThanOrEqual(64);
+    const callback=f.callback(123);callback.callback_query!.data=data;await f.bot.handleUpdate(callback);expect(f.service.store.useProject).toHaveBeenCalledWith('123','rdp-01','bot-check');
+  });
   it('queues stop immediately and stores the delivery target', async () => {
     const f = fixture(); await f.bot.handleUpdate(f.message('/stop poc/dummy'));
     expect(f.service.submit).toHaveBeenCalledWith('123','stop','poc','dummy',50,500);
-    expect(f.calls[0]?.payload.reply_markup).toBeUndefined();
+    expect(JSON.stringify(f.calls[0]?.payload.reply_markup)).toContain('Detail');expect(JSON.stringify(f.calls[0]?.payload.reply_markup)).not.toContain('ap:');
     expect(f.service.store.notifyTarget).toHaveBeenCalledWith(f.task.id,'123','123',55);
   });
   it('does not route shell-like or malformed arguments to the task service', async () => {

@@ -53,6 +53,10 @@ describe('Codex explains, Agent executes one-shot scripts',()=>{
    ledger.resolveWorkflow(task.id);expect(ledger.get(task.id)?.status).toBe('failed');expect(ledger.process('demo/api')).toBeUndefined();
   }finally{ledger.close();}
  });
+ it('reports the exact contract field rejection without a misleading worktree error or secret content',async()=>{
+  const f=fixture();f.model.mockImplementationOnce(async(_task,options)=>options.complete(JSON.stringify({entrypoint:f.entrypoint,mode:'single-id',lifecycle:'one-shot',description:'PRIVATE'.repeat(100),usage:'node file.js ID',effects:'stdout'})));
+  const result=await f.scripts.plan(f.task(false));expect(result.code).toBe('WORKFLOW_FAILED');expect(result.text).toContain('SCRIPT_CONTRACT_INVALID');expect(result.text).toContain('description');expect(result.text).not.toContain('PRIVATE');expect(f.runner).not.toHaveBeenCalled();
+ });
  it('keeps a loop/server script read-only instead of launching it as a one-shot job',async()=>{
   const f=fixture();f.model.mockImplementationOnce(async(_task,options)=>options.complete(JSON.stringify({entrypoint:f.entrypoint,mode:'no-args',lifecycle:'long-running',description:'Loop worker',usage:'Dijalankan terus',effects:'Mengulang request API'})));
   const result=await f.scripts.plan(f.task(true));expect(result.code).toBe('SCRIPT_INFO');expect(result.scriptProposal?.ready).toBe(false);expect(f.runner).not.toHaveBeenCalled();

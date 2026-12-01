@@ -1,8 +1,8 @@
 import { scriptPrompt } from './script-prompts.js';
-import { randomUUID } from 'node:crypto';
+import { randomUUID,createHash } from 'node:crypto';
 import { matchScriptLabels } from './script-matching.js';
 import type { CredentialService } from './credentials.js';
-import type { Bot, Context } from 'grammy';
+import {InlineKeyboard,type Bot,type Context} from 'grammy';
 import { redactText, resourceId, type RegistrySnapshot } from '@remote/protocol';
 import type { TaskService,TaskInput } from './tasks.js';
 import { replyTask } from './task-telegram.js';
@@ -32,8 +32,11 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
     const tasks = options.tasks;
     if (!tasks) throw new Error('TASKS_DISABLED');
     const registry = await tasks.store.scripts(tasks.agentId);
-    const selected = explicit ?? await tasks.store.activeProject?.(String(ctx.from!.id),tasks.agentId) ?? options.defaultProjectId;
-    const found = registry?.projects.find(value => value.id === selected) ?? (!selected && registry?.projects.length === 1 ? registry.projects[0] : undefined);
+    const active=await tasks.store.activeProject?.(String(ctx.from!.id),tasks.agentId);
+    if(active&&explicit&&active!==explicit)throw new Error('PROJECT_MISMATCH');
+    if(!active&&explicit&&tasks.store.useProject)await tasks.store.useProject(String(ctx.from!.id),tasks.agentId,explicit);
+    const selected=explicit??active??(!tasks.store.activeProject?options.defaultProjectId:undefined);
+    const found = registry?.projects.find(value => value.id === selected) ?? (!tasks.store.activeProject&&!selected && registry?.projects.length === 1 ? registry.projects[0] : undefined);
     if (!found) throw new Error('SELECT_PROJECT');
     return { tasks,registry: registry!,project: found };
   }
@@ -57,6 +60,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
       if(closed||(generations.get(actor)??0)!==generation)return;
       const status = action==='plan'?undefined:statusQuestion(question,selected.project.scripts);
       const namedTarget = status?.target ?? mentionedTarget(question,selected.project.scripts);
+      if(!scriptId&&!namedTarget)scriptId=await selected.tasks.store.discussionTarget?.(actor,selected.tasks.agentId,selected.project.id);
       const target = scriptId && (!scriptFromReply || !namedTarget) ? selected.project.scripts.find(script => script.id === scriptId)
         : status && !status.target ? undefined : (targetScript(selected.project,namedTarget ?? 'project')??(!namedTarget&&selected.project.scripts.filter(script=>script.enabled!==false).length===1?selected.project.scripts.find(script=>script.enabled!==false):targetScript(selected.project,namedTarget ?? 'bot-login')));
       if (status) {
@@ -66,7 +70,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
       if (!selected.project.analysisEnabled || !target) { await ctx.reply('Investigasi belum diaktifkan pada registry project.'); return; }
       const task = await selected.tasks.submit(actor,action,selected.project.id,target.id,50,ctx.update.update_id,redactText(question,options.secrets),...(source?[source]:[]));
       await replyTask(ctx,task,selected.tasks);
-    } catch { await ctx.reply('Investigasi belum selesai diproses. Periksa /tasks sebelum mengirim ulang, serta /projects, /use, koneksi Agent, dan konfigurasi analysis.'); }
+    } catch { await ctx.reply('Dad, permintaan belum diproses. Pastikan project aktif lewat /projects dan /use. Kids tidak berpindah project otomatis; periksa /tasks sebelum mengulang.'); }
   }
   async function scriptDiscussion(ctx:Context,text:string,input?:TaskInput,force?:'info'|'prepare'):Promise<boolean>{
     try{
@@ -96,14 +100,15 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
   bot.command('execscript',ctx=>scriptDiscussion(ctx,ctx.match,undefined,'prepare'));
   bot.command('projects',async ctx => {
     try { const registry = await options.tasks?.store.scripts(options.tasks.agentId);
-      await ctx.reply(registry ? registry.projects.map(value => `${value.id} — ${value.name}\nAI: ${value.analysisEnabled ? 'read-only' : 'nonaktif'}`).join('\n\n') : 'Registry belum tersedia.');
+      await ctx.reply(registry ? registry.projects.map(value => `${value.id} — ${value.name}\nAI: ${value.analysisEnabled ? 'read-only' : 'nonaktif'}`).join('\n\n') : 'Registry belum tersedia.',{reply_markup:registry?new InlineKeyboard(registry.projects.map(project=>[{text:project.name,callback_data:'pr:'+createHash('sha256').update(project.id).digest('hex').slice(0,20)}])):undefined});
     } catch { await ctx.reply('Registry sementara tidak tersedia.'); }
   });
+  bot.callbackQuery(/^pr:([a-f0-9]{20})$/,async ctx=>{try{if(!options.tasks?.store.useProject)throw new Error();const registry=await options.tasks.store.scripts(options.tasks.agentId);const matches=registry?.projects.filter(project=>createHash('sha256').update(project.id).digest('hex').slice(0,20)===ctx.match[1])??[];if(matches.length!==1)throw new Error();const id=matches[0]!.id;await options.tasks.store.useProject(String(ctx.from.id),options.tasks.agentId,id);reset(String(ctx.from.id));await ctx.answerCallbackQuery();await ctx.reply(`Ok Dad, sekarang kita membahas ${id}. Mau Kids periksa service yang mana?`);}catch{await ctx.answerCallbackQuery({text:'Project belum bisa dipilih.'});}});
   bot.command('use',async ctx => {
     const id = ctx.match.trim();
     if (!resourceId.safeParse(id).success || !options.tasks?.store.useProject) { await ctx.reply('Gunakan /use <project-id> dari /projects.'); return; }
     reset(String(ctx.from!.id));
-    try { await options.tasks.store.useProject(String(ctx.from!.id),options.tasks.agentId,id); await ctx.reply(`Project aktif: ${id}`); }
+    try { await options.tasks.store.useProject(String(ctx.from!.id),options.tasks.agentId,id); await ctx.reply(`Ok Dad, sekarang kita membahas ${id}. Percakapan project lain tetap terpisah.`); }
     catch { await ctx.reply('Project tidak dikenal atau penyimpanan context belum siap.'); }
   });
   bot.command('codex',ctx => diagnose(ctx,ctx.match,undefined,/\b(perbaiki|benahi|fix)\b/i.test(ctx.match)?'plan':'analyze'));
@@ -133,7 +138,8 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
     }catch{await ctx.reply('Pengujian belum dijadwalkan. Periksa Agent, registry test, dan credential dashboard.');}
   }
   async function handle(ctx:Context,raw:string,input?:TaskInput,expectedGeneration?:number):Promise<void> {
-    const text = input ? raw.trim().replace(/^codex[,:]?\s+/i,'@codex ') : raw.trim(); const actor = String(ctx.from!.id);
+    const normalized=raw.trim().replace(/^kids[,:]?\s+/i,'');
+    const text = input ? normalized.replace(/^codex[,:]?\s+/i,'@codex ') : normalized; const actor = String(ctx.from!.id);
     if(closed || expectedGeneration!==undefined&&expectedGeneration!==(generations.get(actor)??0))return;
     if(input&&await options.systemInput?.(ctx,text))return;
     if(/\b(?:cookies?|authorization|session|access_token)["']?\s*[:=]\s*\S+/i.test(text)){await ctx.reply('Masukkan credential melalui dashboard Perbaikan & Uji, lalu sebut ID-nya. Nilai cookie tidak diteruskan ke intent/Codex.');return;}
@@ -156,6 +162,9 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
         if(task)await replyTask(ctx,task,selected.tasks);else await ctx.reply('Approval sudah digunakan atau kedaluwarsa. Periksa /tasks.');
       }catch(error){await ctx.reply(error instanceof Error&&error.message==='AMBIGUOUS_PLAN'?'Ada beberapa rencana. Balas pesan rencana yang dipilih dengan “gas koding”, atau kirim gas koding <task-id>.':'Belum ada satu rencana valid untuk disetujui. Minta strategi perbaikan dahulu; rencana lama mungkin diblokir, sudah dipakai, atau kedaluwarsa.');}return;
     }
+    const switchProject=/^(?:pindah(?:\s+ke)?|pilih|bahas)\s+(?:project|projek)\s+([A-Za-z0-9_-]{1,64})[.!]?$/i.exec(text);
+    if(switchProject){try{if(!options.tasks?.store.useProject)throw new Error();await options.tasks.store.useProject(actor,options.tasks.agentId,switchProject[1]!);reset(actor);await ctx.reply(`Ok Dad, project aktif sekarang ${switchProject[1]}. Mau periksa apa?`);}catch{await ctx.reply('Dad, project belum bisa dipilih. Buka /projects.');}return;}
+    if(/^(?:kenapa|mengapa|bagaimana|gimana|jelaskan|apa (?:penyebab|perbaikan|risiko)|lanjut(?:kan)?\b)/i.test(text)){await diagnose(ctx,text,input);return;}
     if(await scriptDiscussion(ctx,text.replace(/^@codex\s*/i,''),input))return;
     if (/^@codex(?:\s|$)/i.test(text)) { await diagnose(ctx,text.replace(/^@codex\s*/i,''),input,/\b(perbaiki|benahi|fix)\b/i.test(text)?'plan':'analyze'); return; }
     if(/^(?:(?:tolong|coba|bantu)\s+)?(?:uji|tes|test)\b/i.test(text)){await serviceRequest(ctx,text,input,true);return;}

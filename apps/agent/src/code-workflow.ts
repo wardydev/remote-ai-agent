@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { renameSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { redactText, proposalSchema, workflowPath, validApproval, type ScriptTask, type TaskResult } from '@remote/protocol';
@@ -55,6 +55,7 @@ export class CodeWorkflow {
   async run(task:ScriptTask):Promise<TaskResult>{
     if(this.busy)return {code:'BUSY'};this.busy=true;
     try{
+      if(['apply','rollback'].includes(task.payload.action))return await this.publish(task);
       if(task.payload.action==='discard')return await this.discard(task);
       if(task.payload.action==='verify')return await this.verify(task);
       const prior=task.payload.proposalId?this.ledger.workflow(task.payload.proposalId):undefined;
@@ -102,7 +103,7 @@ export class CodeWorkflow {
         this.ledger.workflow('artifact:'+record.id,{taskId:task.id,workspace,actorId:task.actorId,projectId:record.projectId,proposalHash:record.proposal.hash,proposal:record.proposal,status:'ready',baseCommit:record.baseCommit,diffHash:hash(diff)});
         return {code:'CODE_READY',artifactId:task.id,text:safeText(output.summary+'\nFile: '+changed.join(', ')+'\nWorktree: '+workspace+'\nTes belum dijalankan. Project aktif, commit, push dan deployment tidak diubah.\nDiff preview:\n'+diff,this.secrets,3500)};
       }});
-    }catch(error){const reason=error instanceof Error&&/^(CODING_DISABLED|PROJECT_NOT_GIT_ROOT|CHECKOUT_FILTERS|SOURCE_DIRTY|SOURCE_POLICY|SOURCE_NEEDS_REDACTION|SOURCE_LIMIT|PLAN_STALE|TRACKED_PRIVATE_FILES|VERIFY_POLICY|DIFF_CHANGED|SYMLINK_SOURCE)$/.test(error.message)?error.message:'VALIDATION_OR_EXECUTION_FAILED';return {code:'WORKFLOW_FAILED',text:'Diagnostik: '+reason+'\nWorkflow berhenti: periksa aktivasi coding, Git HEAD/file tracked bersih, source tanpa secret, rencana/hash/expiry, dan konfigurasi pengujian. Tidak ada retry atau penerapan ke project aktif.'};}
+    }catch(error){const reason=error instanceof Error&&/^(CODING_DISABLED|PROJECT_NOT_GIT_ROOT|CHECKOUT_FILTERS|SOURCE_DIRTY|SOURCE_POLICY|SOURCE_NEEDS_REDACTION|SOURCE_LIMIT|PLAN_STALE|TRACKED_PRIVATE_FILES|VERIFY_POLICY|DIFF_CHANGED|SYMLINK_SOURCE|PROJECT_MUST_BE_STOPPED|MINOR_SCOPE_REQUIRED)$/.test(error.message)?error.message:'VALIDATION_OR_EXECUTION_FAILED';return {code:'WORKFLOW_FAILED',text:'Diagnostik: '+reason+'\nWorkflow berhenti: periksa aktivasi coding, Git HEAD/file tracked bersih, source tanpa secret, rencana/hash/expiry, dan konfigurasi pengujian. Tidak ada retry atau penerapan ke project aktif.'};}
     finally{this.busy=false;}
   }
   private verification(project:NonNullable<ReturnType<ScriptRegistry['project']>>,files:string[],evidence:Record<string,string>){
@@ -116,6 +117,23 @@ export class CodeWorkflow {
     const php=project.scripts.map(script=>script.executable).find(exe=>/^php(?:\.exe)?$/i.test(path.basename(exe)));
     const phpFile=files.find(file=>/\.php$/i.test(file));if(php&&phpFile)return {executable:php,args:['-l',phpFile]};
     return undefined;
+  }
+  private async publish(task:ScriptTask):Promise<TaskResult>{
+    const artifact=this.ledger.workflow('artifact:'+task.payload.proposalId!);const plan=this.ledger.workflow(task.payload.proposalId!);const project=this.registry.project(task.payload.projectId);
+    if(!artifact||!plan||!project||artifact.actorId!==task.actorId||artifact.projectId!==project.id||JSON.stringify(artifact.proposal)!==JSON.stringify(task.payload.approvedPlan)||!validApproval(task,this.secret))throw new Error('VERIFY_POLICY');
+    for(const script of project.scripts){if(this.ledger.process(project.id+'/'+script.id)&&this.ledger.process(project.id+'/'+script.id)?.status!=='stopped')throw new Error('PROJECT_MUST_BE_STOPPED');if(script.health){const {NativeProcessInspector}=await import('./processes.js');if((await new NativeProcessInspector().listeningPids(script.health.port)).length)throw new Error('PROJECT_MUST_BE_STOPPED');}}
+    const rollback=task.payload.action==='rollback';
+    if(rollback?artifact.status!=='applied':artifact.status!=='ready'||artifact.verifiedHash!==artifact.diffHash)throw new Error('VERIFY_POLICY');
+    const originals:Record<string,string>=rollback?artifact.originals:{};const replacements:Record<string,string>={};
+    if(!rollback){if(plan.files.length>3||plan.files.some((file:string)=>/(?:^|\/)(?:package[^/]*\.json|.*lock.*|migrations?)(?:\/|$)|\.sql$/i.test(file)))throw new Error('MINOR_SCOPE_REQUIRED');const stats=await this.git(artifact.workspace,['diff','--numstat','--no-ext-diff']);if(stats.trim().split('\n').reduce((sum,line)=>{const [a,b]=line.split('\t');return sum+Number(a)+Number(b);},0)>100||stats.includes('-\t'))throw new Error('MINOR_SCOPE_REQUIRED');const state=await this.state(project.id,'',plan.evidenceFiles);if(state.sourceHash!==plan.sourceHash||state.baseCommit!==plan.baseCommit)throw new Error('PLAN_STALE');if(hash(await this.git(artifact.workspace,['diff','--no-ext-diff','--no-textconv']))!==artifact.diffHash)throw new Error('DIFF_CHANGED');}
+    for(const file of plan.files as string[]){const live=realpathSync(path.join(project.path,file));if(!live.startsWith(project.path+path.sep))throw new Error('VERIFY_POLICY');const current=readFileSync(live,'utf8');
+      if(rollback&&hash(current)!==artifact.appliedHashes?.[file])throw new Error('DIFF_CHANGED');if(!rollback)originals[file]=current;
+      replacements[file]=rollback?originals[file]!:readFileSync(path.join(artifact.workspace,file),'utf8');}
+    this.ledger.workflow('artifact:'+task.payload.proposalId!,{...artifact,status:rollback?'rolling_back':'applying',originals,appliedHashes:rollback?artifact.appliedHashes:Object.fromEntries(Object.entries(replacements).map(([file,text])=>[file,hash(text)]))});
+    try{for(const [file,text]of Object.entries(replacements)){const target=path.join(project.path,file);const expected=rollback?artifact.appliedHashes[file]:hash(originals[file]);if(hash(readFileSync(target,'utf8'))!==expected)throw new Error('DIFF_CHANGED');const temporary=target+'.kids-'+task.id;writeFileSync(temporary,text,{flag:'wx',mode:statSync(target).mode});renameSync(temporary,target);}
+      const saved=this.ledger.workflow('artifact:'+task.payload.proposalId!);this.ledger.workflow('artifact:'+task.payload.proposalId!,{...saved,status:rollback?'rolled_back':'applied'});
+      return{code:rollback?'CHANGE_ROLLED_BACK':'CHANGE_APPLIED',text:rollback?'Done, Dad. Source sebelumnya dipulihkan. Proses tetap berhenti; jalankan target melalui /run lalu periksa health. Efek database/login tidak dikembalikan.':'Done, Dad. Perbaikan diterapkan dan backup disimpan privat. Proses tetap berhenti; jalankan API melalui /run lalu periksa health sebelum worker lain.'};
+    }catch{return{code:'WORKFLOW_FAILED',processStatus:'unknown',text:'Penerapan terputus; sebagian file mungkin berubah. Backup tersimpan pada ledger privat. Jangan restart atau mengulang otomatis; tinjau hasil lokal.'};}
   }
   private async discard(task:ScriptTask):Promise<TaskResult>{
     const record=this.ledger.workflow('artifact:'+task.payload.proposalId!);const project=this.registry.project(task.payload.projectId);
@@ -142,6 +160,7 @@ export class CodeWorkflow {
       if(captured.unknown)return {code:'WORKFLOW_FAILED',processStatus:'unknown',text:'Identitas/cleanup proses pengujian belum terverifikasi. Tidak diulang; workspace pengujian dipertahankan untuk pemeriksaan lokal.'};
       const {output,exitCode}=captured;
       this.ledger.workflow('verify:'+task.id,{status:'finished',exitCode});
+      if(exitCode===0)this.ledger.workflow('artifact:'+task.payload.proposalId!,{...record,verifiedHash:record.diffHash});
       return {code:'VERIFY_COMPLETED',exitCode,text:safeText(`Pengujian worktree ${record.taskId}\nExit: ${exitCode??'tidak tersedia'}\n${output}\nHanya command verifikasi terdaftar; tidak ada deploy atau perubahan project aktif.`,this.secrets,3000)};
     }finally{if(!this.ledger.analysisJob(task.id))rmSync(workspace,{recursive:true,force:true});}
   }

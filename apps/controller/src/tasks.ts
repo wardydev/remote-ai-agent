@@ -1,3 +1,4 @@
+import {kidsTask,type KidsSummarizer} from './kids.js';
 import { taskForAgent } from './task-wire.js';
 import { randomUUID } from 'node:crypto';
 import { MAX_PAYLOAD_BYTES, stopPlan, taskPayloadSchema, type RegistrySnapshot, type TaskEventPayload, type TaskPayload,scriptRequestSchema, type ScriptRequest } from '@remote/protocol';
@@ -28,6 +29,16 @@ export class TaskService {
     private readonly secret: string, private readonly send: (id: string, message: object) => boolean,
     private readonly allowedActor?: string,
   ) {}
+  summarizer?:KidsSummarizer;
+  private readonly summaryPending=new Map<string,Promise<string>>();
+  private readonly summaries=new Map<string,string>();
+  async telegramText(task:TaskRecord):Promise<string>{
+    const base=kidsTask(task);if(!this.summarizer||task.status!=='completed'||!['ANALYSIS_COMPLETED','SCRIPT_INFO'].includes(task.result?.code??'')||(task.result?.text?.length??0)<1000)return base;
+    const key=task.id+':'+task.version;const cached=this.summaries.get(key);if(cached)return cached;
+    const pending=this.summaryPending.get(key);if(pending)return pending;
+    const work=(async()=>{let text=base;try{const summary=await this.summarizer!(task.result!.text!);text=`Dad, pemeriksaan ${task.payload.projectId}/${task.payload.scriptId} selesai.\nRingkasan AI:\n${summary}\nLaporan asli tersedia di Detail.`;}catch{}if(this.summaries.size>100)this.summaries.clear();this.summaries.set(key,text);return text;})();
+    this.summaryPending.set(key,work);try{return await work;}finally{this.summaryPending.delete(key);}
+  }
   authGuard?:()=>Promise<boolean>;
   online(): boolean { return !!this.agents.list().find(agent => agent.id === this.agentId && agent.online && agent.capabilities?.includes('script.control')); }
   async register(value: RegistrySnapshot): Promise<void> { await this.store.registry(this.agentId,value); }
@@ -35,7 +46,8 @@ export class TaskService {
   async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number|string,prompt?: string,input?:TaskInput): Promise<TaskRecord> {
     if (this.allowedActor && actorId !== this.allowedActor) throw new Error('UNAUTHORIZED');
     if (!this.online()) throw new Error('AGENT_OFFLINE');
-    if(['code','verify','service-test','discard','script-plan','script-run'].includes(action))throw new Error('USE_WORKFLOW_COMMAND');
+    if(this.store.activeProject&&await this.store.activeProject(actorId,this.agentId)!==projectId)throw new Error('SELECT_PROJECT');
+    if(['code','verify','service-test','discard','apply','rollback','script-plan','script-run'].includes(action))throw new Error('USE_WORKFLOW_COMMAND');
     if(action==='plan'&&!this.capability('code.workflow'))throw new Error('WORKFLOW_UNAVAILABLE');
     if(['analyze','plan'].includes(action)&&this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
     const registry = await this.store.scripts(this.agentId);
@@ -48,16 +60,16 @@ export class TaskService {
     return this.store.create(actorId,this.agentId,payload,`telegram:${actorId}:${input?.voiceMessageId ? "voice:"+input.voiceMessageId : updateId}`);
   }
   capability(name:string):boolean{return !!this.agents.list().find(agent=>agent.id===this.agentId&&agent.online&&agent.capabilities?.includes(name as any));}
-  async prepareWorkflow(actor:string,parentId:string,action:'code'|'verify'|'discard',requestId?:string,input?:TaskInput):Promise<TaskRecord>{
+  async prepareWorkflow(actor:string,parentId:string,action:'code'|'verify'|'discard'|'apply'|'rollback',requestId?:string,input?:TaskInput):Promise<TaskRecord>{
     if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');
     if(!this.online()||!this.capability('code.workflow'))throw new Error('WORKFLOW_UNAVAILABLE');
-    if(action!=='discard'&&this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
+    if(['code','verify'].includes(action)&&this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
     const parent=await this.store.get(parentId,actor);const proposal=action==='code'?parent?.result?.proposal:parent?.payload.approvedPlan;
-    if(!parent||parent.cancelRequested||parent.status!=='completed'||!proposal||(action==='code'?parent.result?.code!=='PLAN_READY':parent.result?.code!=='CODE_READY')||(action==='code'&&Date.parse(proposal.expiresAt)<=Date.now()))throw new Error('PLAN_UNAVAILABLE');
+    if(!parent||parent.cancelRequested||parent.status!=='completed'||!proposal||(action==='code'?parent.result?.code!=='PLAN_READY':parent.result?.code!==(action==='rollback'?'CHANGE_APPLIED':'CODE_READY'))||(action==='code'&&Date.parse(proposal.expiresAt)<=Date.now()))throw new Error('PLAN_UNAVAILABLE');
     const registry=await this.store.scripts(this.agentId);if(parent.agentId!==this.agentId||registry?.configRevision!==parent.payload.configRevision)throw new Error('REGISTRY_CHANGED');
     const project=registry!.projects.find(project=>project.id===parent.payload.projectId);
     if(action==='verify'&&!project?.verifyCommand&&!proposal.verification)throw new Error('VERIFY_UNAVAILABLE');
-    const payload=taskPayloadSchema.parse({...input,testDescription:action==='verify'?'Verifikasi: '+(proposal.verification?JSON.stringify(proposal.verification):project!.verifyCommand):action==='discard'?'Buang worktree terpisah hasil coding ini. Project aktif tidak diubah.':undefined,action,projectId:parent.payload.projectId,scriptId:parent.payload.scriptId,configRevision:parent.payload.configRevision,proposalId:proposal.id,proposalHash:proposal.hash,approvedPlan:proposal});
+    const payload=taskPayloadSchema.parse({...input,testDescription:action==='apply'?'Terapkan perubahan terverifikasi ke source aktif. Semua proses project harus dihentikan dahulu. Backup dibuat; restart melalui /run setelah penerapan.':action==='rollback'?'Pulihkan backup perubahan ini. Semua proses harus berhenti; penolakan jika ada edit manual setelah penerapan.':action==='verify'?'Verifikasi: '+(proposal.verification?JSON.stringify(proposal.verification):project!.verifyCommand):action==='discard'?'Buang worktree terpisah hasil coding ini. Project aktif tidak diubah.':undefined,action,projectId:parent.payload.projectId,scriptId:parent.payload.scriptId,configRevision:parent.payload.configRevision,proposalId:proposal.id,proposalHash:proposal.hash,approvedPlan:proposal});
     if(Buffer.byteLength(JSON.stringify(payload))>MAX_PAYLOAD_BYTES-1024)throw new Error('WORKFLOW_PAYLOAD_TOO_LARGE');
     return this.store.create(actor,this.agentId,payload,`workflow:${action}:${parent.id}${action==='code'?'':':'+(requestId??randomUUID())}`);
   }
@@ -121,6 +133,7 @@ export class TaskService {
   async approve(id: string, actor: string, accept: boolean): Promise<TaskRecord | undefined> {
     if (this.allowedActor && actor !== this.allowedActor) return;
     if (accept && !this.online()) throw new Error('AGENT_OFFLINE');
+    if(accept&&this.store.activeProject){const active=await this.store.activeProject(actor,this.agentId);const records=await this.store.list(actor);let task=records.find(value=>value.approvalId===id);if(!task&&this.store.approvalTask)task=await this.store.approvalTask(id,actor);if(!task||active!==task.payload.projectId)throw new Error('SELECT_PROJECT');}
     return this.store.approve(id,actor,accept);
   }
   async event(value: TaskEventPayload): Promise<boolean> { return this.store.event(this.agentId,value); }

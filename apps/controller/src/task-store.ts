@@ -40,6 +40,8 @@ export interface TaskStore {
   scriptGuides?(actorId:string,agentId:string,projectId:string):Promise<TaskRecord[]>;
   codingPlans?(actorId:string,agentId:string,projectId:string):Promise<TaskRecord[]>;
   holdCoding?(actorId:string,agentId:string):Promise<number>;
+  approvalTask?(id:string,actor:string):Promise<TaskRecord|undefined>;
+  discussionTarget?(actor:string,agent:string,project:string):Promise<string|undefined>;
   activeProject?(actorId: string,agentId: string): Promise<string | undefined>;
   useProject?(actorId: string,agentId: string,projectId: string): Promise<void>;
   taskByMessage?(actorId: string,chatId: string,messageId: number): Promise<TaskRecord | undefined>;
@@ -107,7 +109,7 @@ export class MySqlTaskStore implements TaskStore {
         const parent=plans[0]?record(plans[0]):undefined;
         if(!parent||parent.cancelRequested||parent.status!=='completed'||!isDeepStrictEqual(parent.result?.proposal,payload.approvedPlan))throw new Error('PLAN_UNAVAILABLE');
       }
-      const id = randomUUID(); const now = Date.now(); const expires = now + (['code','verify','service-test','discard','script-run'].includes(payload.action)?600_000:120_000);
+      const id = randomUUID(); const now = Date.now(); const expires = now + (['code','verify','service-test','discard','script-run','apply','rollback'].includes(payload.action)?600_000:120_000);
       const status = needsApproval(payload.action) ? 'awaiting_approval' : 'queued';
       await c.execute('INSERT INTO raa_tasks(id,actor_id,agent_id,project_id,script_id,action,payload_json,status,idempotency_key,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
         [id,actorId,agentId,payload.projectId,payload.scriptId,payload.action,JSON.stringify(payload),status,key,expires,now,now]);
@@ -139,7 +141,8 @@ export class MySqlTaskStore implements TaskStore {
         const [parents]=await c.execute<RowDataPacket[]>("SELECT cancel_requested,status FROM raa_tasks WHERE actor_id=? AND agent_id=? AND action='plan' AND JSON_UNQUOTE(JSON_EXTRACT(result_json,'$.proposal.id'))=? FOR UPDATE",[actorId,task.agentId,task.payload.proposalId??null]);
         planAllowed=parents.length===1&&!parents[0]!.cancel_requested&&parents[0]!.status==='completed';
       }
-      const valid = planAllowed && payloadHash(task.payload) === approval.payload_hash && targets[0]?.config_revision === task.payload.configRevision;
+      const [context]=await c.execute<RowDataPacket[]>('SELECT project_id FROM raa_conversations WHERE actor_id=? AND agent_id=?',[actorId,task.agentId]);
+      const valid = (!context[0]||context[0].project_id===task.payload.projectId) && planAllowed && payloadHash(task.payload) === approval.payload_hash && targets[0]?.config_revision === task.payload.configRevision;
       const status: TaskStatus = expired ? 'expired' : accept && valid ? 'queued' : 'cancelled';
       await c.execute('UPDATE raa_approvals SET status=?,consumed_at=? WHERE id=?', [status === 'queued' ? 'consumed' : status,Date.now(),id]);
       await c.execute('UPDATE raa_tasks SET status=?,updated_at=?,notification_version=notification_version+1 WHERE id=?', [status,Date.now(),task.id]);
@@ -159,7 +162,7 @@ export class MySqlTaskStore implements TaskStore {
     return this.transaction(async c => {
       await c.execute('SELECT id FROM raa_agents WHERE id=? FOR UPDATE', [agentId]);
       const [rows] = await c.execute<RowDataPacket[]>(`SELECT t.* FROM raa_tasks t WHERE t.agent_id=? AND t.status='queued' AND t.expires_at>? AND (? IS NULL OR t.actor_id=?)
-        AND t.cancel_requested=FALSE AND (t.action IN ('logs','status','analyze','plan','script-plan') OR NOT EXISTS (SELECT 1 FROM raa_tasks b WHERE b.agent_id=t.agent_id AND b.project_id=t.project_id AND b.action IN ('start','stop','restart','code','verify','service-test','discard','script-run') AND b.status IN ('dispatched','accepted','running','unknown')))
+        AND t.cancel_requested=FALSE AND (t.action IN ('logs','status','analyze','plan','script-plan') OR NOT EXISTS (SELECT 1 FROM raa_tasks b WHERE b.agent_id=t.agent_id AND b.project_id=t.project_id AND b.action IN ('start','stop','restart','code','verify','service-test','discard','script-run','apply','rollback') AND b.status IN ('dispatched','accepted','running','unknown')))
         ORDER BY t.created_at,t.id LIMIT 1 FOR UPDATE SKIP LOCKED`, [agentId,Date.now(),actorId ?? null,actorId ?? null]);
       if (!rows[0]) return;
       const row = record(rows[0]);
@@ -250,6 +253,8 @@ export class MySqlTaskStore implements TaskStore {
       return rows.length;
     });
   }
+  async discussionTarget(actor:string,agent:string,project:string):Promise<string|undefined>{const [rows]=await this.pool.execute<RowDataPacket[]>("SELECT script_id FROM raa_tasks WHERE actor_id=? AND agent_id=? AND project_id=? AND action IN ('analyze','plan') AND status='completed' AND cancel_requested=FALSE ORDER BY created_at DESC LIMIT 1",[actor,agent,project]);return rows[0]?.script_id;}
+  async approvalTask(id:string,actor:string):Promise<TaskRecord|undefined>{const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT t.*,a.id AS approval_id FROM raa_tasks t JOIN raa_approvals a ON a.task_id=t.id WHERE a.id=? AND t.actor_id=?',[id,actor]);return rows[0]?record(rows[0]):undefined;}
   async activeProject(actorId: string,agentId: string): Promise<string | undefined> {
     const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT project_id FROM raa_conversations WHERE actor_id=? AND agent_id=?',[actorId,agentId]);
     return rows[0]?.project_id;
@@ -257,7 +262,12 @@ export class MySqlTaskStore implements TaskStore {
   async useProject(actorId: string,agentId: string,projectId: string): Promise<void> {
     const registry = await this.scripts(agentId);
     if (!registry?.projects.some(project => project.id === projectId)) throw new Error('UNKNOWN_PROJECT');
-    await this.pool.execute('INSERT INTO raa_conversations VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE project_id=VALUES(project_id),updated_at=VALUES(updated_at)',[actorId,agentId,projectId,Date.now()]);
+    await this.transaction(async c=>{
+      await c.execute('SELECT id FROM raa_agents WHERE id=? FOR UPDATE',[agentId]);
+      await c.execute("UPDATE raa_tasks SET status='cancelled',cancel_requested=TRUE,updated_at=?,notification_version=notification_version+1 WHERE actor_id=? AND agent_id=? AND project_id<>? AND status='awaiting_approval'",[Date.now(),actorId,agentId,projectId]);
+      await c.execute('INSERT INTO raa_conversations VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE project_id=VALUES(project_id),updated_at=VALUES(updated_at)',[actorId,agentId,projectId,Date.now()]);
+      await this.audit(c,actorId,null,'project.select',projectId.slice(0,40));
+    });
   }
   async taskByMessage(actorId: string,chatId: string,messageId: number): Promise<TaskRecord | undefined> {
     const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_tasks WHERE actor_id=? AND notify_chat_id=? AND notify_message_id=? LIMIT 1',[actorId,chatId,messageId]);

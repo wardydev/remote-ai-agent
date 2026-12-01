@@ -92,7 +92,7 @@ export function installDashboard(app: FastifyInstance,config: ControllerConfig,s
     return await services.tasks.approve(id,actor,accept) ?? reply.code(409).send({ error: 'APPROVAL_EXPIRED' });
   }));
   app.post('/dashboard/api/workflows/:id',safe(async request=>{
-    const {id}=z.object({id:z.string().uuid()}).parse(request.params);const {action,requestId}=z.object({action:z.enum(['code','verify','discard','script-run']),requestId:z.string().uuid().optional()}).strict().parse(request.body);
+    const {id}=z.object({id:z.string().uuid()}).parse(request.params);const {action,requestId}=z.object({action:z.enum(['code','verify','discard','apply','rollback','script-run']),requestId:z.string().uuid().optional()}).strict().parse(request.body);
     return action==='script-run'?services.tasks.prepareScriptRun(actor,id):services.tasks.prepareWorkflow(actor,id,action,requestId);
   }));
   app.post('/dashboard/api/script-plans',safe(async request=>{

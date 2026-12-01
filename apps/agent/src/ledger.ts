@@ -32,7 +32,7 @@ export class ExecutionLedger {
       INSERT OR IGNORE INTO schema_migrations VALUES(1);`);
     try { this.transaction(() => {
       const version = this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number };
-      if (version.version > 6) throw new Error('Ledger schema is newer than this Agent');
+      if (version.version > 7) throw new Error('Ledger schema is newer than this Agent');
       const previous = this.db.prepare('SELECT expires_at FROM runtime_owner WHERE id=1').get() as { expires_at: number } | undefined;
       if (previous && previous.expires_at > Date.now()) throw new Error('Another Agent owns this ledger; wait for lease expiry');
       this.db.prepare('INSERT OR REPLACE INTO runtime_owner VALUES(1,?,?)').run(this.owner, Date.now() + 30_000);
@@ -41,6 +41,7 @@ export class ExecutionLedger {
       this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(4)');
       this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(5)');
       this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(6)');
+      this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(7)');
       this.db.exec("UPDATE execution_ledger SET status='unknown' WHERE status IN ('accepted','running')");
     }); } catch (error) { this.db.close(); throw error; }
   }
@@ -72,7 +73,7 @@ export class ExecutionLedger {
       const key = `${task.payload.projectId}/${task.payload.scriptId}`;
       if (mutating(task.payload.action)) {
         const prefix = task.payload.projectId+'/';
-        const active = this.db.prepare("SELECT id FROM execution_ledger WHERE substr(script_key,1,?)=? AND action IN ('start','stop','restart','code','verify','service-test','discard','script-run') AND status IN ('accepted','running','unknown') LIMIT 1").get(prefix.length,prefix);
+        const active = this.db.prepare("SELECT id FROM execution_ledger WHERE substr(script_key,1,?)=? AND action IN ('start','stop','restart','code','verify','service-test','discard','script-run','apply','rollback') AND status IN ('accepted','running','unknown') LIMIT 1").get(prefix.length,prefix);
         if (active) return 'busy';
       }
       if (task.approval) this.db.prepare('INSERT INTO used_approvals VALUES(?,?)').run(task.approval.id, task.id);
@@ -139,7 +140,7 @@ export class ExecutionLedger {
     });
   }
   resolveWorkflow(id:string):void {
-    this.transaction(()=>{this.assertOwner();const row=this.get(id);if(!row||row.status!=='unknown'||!['script-plan','plan','code','verify','service-test','discard','script-run'].includes(row.task.payload.action))throw new Error('NOT_UNKNOWN_WORKFLOW');
+    this.transaction(()=>{this.assertOwner();const row=this.get(id);if(!row||row.status!=='unknown'||!['script-plan','plan','code','verify','service-test','discard','script-run','apply','rollback'].includes(row.task.payload.action))throw new Error('NOT_UNKNOWN_WORKFLOW');
       this.clearAnalysisJob(id);this.emitInside(id,'failed',{code:'WORKFLOW_FAILED',text:'Ditutup oleh operator lokal setelah meninjau hasil/dampak dan memastikan helper terkait berhenti. Tidak ada retry atau rollback otomatis.'});
       this.db.prepare('INSERT INTO local_audit VALUES(?,?,?,?)').run(randomUUID(),row.task.payload.projectId+'/'+row.task.payload.scriptId,'workflow_outcome_reviewed',Date.now());});
   }

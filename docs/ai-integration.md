@@ -269,3 +269,33 @@ Command lokal memeriksa identitas helper yang tercatat, menutup satu task workfl
 ## Pencarian script dan runner sekali jalan
 
 Codex mencari source dan menjelaskan cara pakai; Agent menjalankan Node/PHP native setelah approval, dengan ID numerik dinamis. Tidak memakai terminal Codex untuk eksekusi aplikasi. Lihat [panduan script sekali jalan](script-sekali-jalan.md) untuk command, batas, fixture pengujian dan recovery. Ledger Agent kini versi 6; update/build kedua komponen bersama, backup data, lalu restart. Tidak ada migrasi MySQL baru.
+
+## Kids: konteks, ringkasan dan penerapan minor
+
+Nama percakapan Kids, panggilan owner Dad; pembuka Inggris pendek dengan penjelasan Indonesia. `/projects` menyediakan tombol pemilihan, `/use <id>` dan `Kids, pindah ke project <id>` mengganti konteks. Project tidak berpindah otomatis hanya karena disebut dalam pertanyaan/reply. Perintah ber-target eksplisit dapat memilih project pertama jika belum ada konteks; sesudah itu pilih ulang dengan /use sebelum membahas project lain. Pergantian membatalkan approval pending pada project lain, bukan menghentikan proses/task yang sudah diotorisasi. Persetujuan diperiksa kembali terhadap project aktif.
+
+`Kids, kenapa bisa begitu?` melanjutkan target investigasi terakhir dalam project aktif. Ringkasan historis Codex disimpan per owner/project/service/generasi akun; perubahan evidence ditandai dan tidak diperlakukan sebagai bukti keadaan terkini. Ini ringkasan konteks, bukan sesi CLI resume penuh. Source tetap ditemukan sebagai evidence; Codex tidak diberi terminal bebas.
+
+Pesan tugas normal menampilkan acknowledgement, progress atau hasil ringkas. Tombol **Detail** menampilkan laporan teknis, ID dan metadata; `/tasks <id>` tetap tersedia. Laporan investigasi panjang diringkas DeepInfra memakai key/model intent yang sudah dikonfigurasi, hanya sebagai presentasi: approval, status proses dan hasil eksekusi tetap data Agent. Jika provider gagal, fallback adalah laporan deterministik Kids. Cache per task/version menghindari pemanggilan ulang bersamaan. Credential disanitasi sebelum peringkasan; jangan kirim credential di chat. Ringkasan AI bisa keliru; baca Detail sebelum mengambil keputusan berisiko.
+
+`/scriptinfo` kini menyelaraskan batas panjang schema dengan validator dan mengembalikan diagnostik tahap/field, misalnya `SCRIPT_CONTRACT_INVALID`, `SCRIPT_MODEL_JSON`, `SOURCE_CHANGED`, atau validasi proposal. Tidak mencetak nilai field/raw model/credential. Tidak ada worktree untuk tugas ini. Ini perbaikan diagnostik dan ketidaksesuaian schema yang ditemukan; akar kegagalan RDP lama belum terkonfirmasi sampai diuji ulang.
+
+### Uji dari Telegram
+
+1. `/projects`, pilih bot-check. Kirim `Kids, cek status API`. Harapan acknowledgement/hasil singkat, tanpa task ID/PID; Detail tetap tersedia.
+2. `/codex bot-check/api analisis logika service check`, lanjutkan `Kids, kenapa bisa begitu?`. Harapan konteks tetap bot-check/api dan bukti terbaru dibedakan dari ringkasan sebelumnya.
+3. Sebut project lain tanpa /use. Harapan tidak ada task di project lain. Ganti lewat /use; approval pending sebelumnya dibatalkan. Tidak ada perubahan pada proses yang sudah berjalan.
+4. Ulangi `/scriptinfo bot-check/api one-shot-id.cjs jelaskan cara pakainya`. Jika gagal, kirim **kode diagnostik dan nama field** dari Detail, bukan raw log/secret.
+5. Buat rencana minor dengan /fix, review, approve coding dan jalankan verifikasi. Jangan menyetujui penerapan sebelum hasil dan command verifikasi jelas.
+
+### Penerapan dan pemulihan melalui ponsel
+
+Pada hasil `CODE_READY`, **Terapkan (proses harus berhenti)** membuat approval `apply`. Verifikasi worktree harus exit 0 pada diff yang sama. Penerapan dibatasi maksimum tiga file dan 100 baris tambah/hapus; perubahan package/lock/migration/SQL ditolak. Ini batas ukuran, bukan jaminan risiko; review dampak lintas service tetap wajib.
+
+Hentikan worker/API melalui kontrol Telegram yang sudah ada sebelum menyetujui penerapan. Agent menolak proses tercatat running/unknown dan port health yang masih terpakai. Script belum pernah dikelola bergantung pada takeover yang sudah dikonfirmasi; proses manual tanpa port/identitas tercatat belum dapat dibuktikan tidak ada. Jangan menjalankan proses manual di luar supervisor selama alur ini.
+
+Apply memeriksa HEAD/source/diff, menyimpan backup privat di workflow ledger, lalu mengganti file per-file secara atomik. Tidak ada commit/push, restart atau perubahan database otomatis. Source akan menjadi perubahan Git lokal; sebelum perbaikan berikutnya pada source tersebut, perubahan harus ditinjau dan dicatat ke Git melalui workflow pengembangan biasa. Versi ini belum menyediakan commit Git dari Telegram. Ini batas penggunaan berulang saat bepergian, bukan klaim seluruh maintenance dapat selesai tanpa operator.
+
+Setelah `CHANGE_APPLIED`, gunakan `/run project/api`, cek `/scripts project/api`/health, lalu jalankan worker sesuai dependency. Health bukan bukti fungsi browser/login/premium. Jika hasil buruk, stop proses kembali, pilih **Tinjau Pemulihan Kode** pada task apply dan approve rollback. Backup hanya dipulihkan jika file aktif masih sama dengan hasil apply; edit manual ditolak agar tidak tertimpa. Jalankan kembali target dan periksa health.
+
+Jika crash di tengah penerapan, status tetap unknown dan backup disimpan. Jangan restart/retry otomatis; perlu review lokal sebelum recovery. Rollback kode tidak membatalkan efek DB/login. Ledger SQLite kini versi 7, upgrade otomatis; backup dan update/build Controller serta Agent bersama. Tidak ada migrasi MySQL baru. Controller, MySQL dan tunnel tetap harus selalu tersedia agar Kids bisa dipakai saat laptop ditutup.
