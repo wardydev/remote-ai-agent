@@ -1,6 +1,6 @@
 import { taskForAgent } from './task-wire.js';
 import { randomUUID } from 'node:crypto';
-import { MAX_PAYLOAD_BYTES, stopPlan, taskPayloadSchema, type RegistrySnapshot, type TaskEventPayload, type TaskPayload } from '@remote/protocol';
+import { MAX_PAYLOAD_BYTES, stopPlan, taskPayloadSchema, type RegistrySnapshot, type TaskEventPayload, type TaskPayload,scriptRequestSchema, type ScriptRequest } from '@remote/protocol';
 import type { AgentRegistry } from './agents.js';
 import type { TaskRecord, TaskStore } from './task-store.js';
 
@@ -13,6 +13,7 @@ export function formatTask(task: TaskRecord): string {
     ...(task.status === 'awaiting_approval' ? [`Revisi: ${task.payload.configRevision.slice(0,12)}`, 'Approval single-use; tidak mengeksekusi tanpa persetujuan.'] : []),
     ...(task.status==='unknown'&&!task.result?[task.sequence===0?'Diagnostik: NO_AGENT_EVENT. Belum ada event penerimaan/hasil Agent yang tercatat untuk task ini.':'Diagnostik: RESULT_PENDING. Hasil akhir Agent belum tercatat.','Task tidak diulang otomatis. Agent online hanya membuktikan koneksi; periksa versi/build dan log Agent.']:[]),
     ...(task.payload.approvedPlan&&task.status==='awaiting_approval'?[task.payload.approvedPlan.summary,'File: '+task.payload.approvedPlan.files.join(', '),'Base Git: '+task.payload.approvedPlan.baseCommit,'Rencana: '+task.payload.approvedPlan.hash]:[]),
+    ...(task.payload.scriptProposal?[task.payload.scriptProposal.summary,'File: '+task.payload.scriptProposal.entrypoint,'Runtime: '+task.payload.scriptProposal.executable,'Mode: '+task.payload.scriptProposal.mode,'ID: '+(task.payload.scriptProposal.ids.join(', ')||'(tanpa ID)'),'Batas: 90 detik/command; batch berurutan, berhenti pada kegagalan. Project aktif/.env/dependency dipakai; bisa berdampak ke DB/login/browser.']:[]),
     ...(task.payload.testDescription?[task.payload.testDescription]:[]),
     ...(task.result ? [`Hasil: ${task.result.code}`, ...(task.result.processStatus ? [`Proses: ${task.result.processStatus}`] : []),
       ...(task.result.pid ? [`PID: ${task.result.pid}`] : []), ...(task.result.text ? [task.result.text] : [])] : []),
@@ -34,7 +35,7 @@ export class TaskService {
   async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number|string,prompt?: string,input?:TaskInput): Promise<TaskRecord> {
     if (this.allowedActor && actorId !== this.allowedActor) throw new Error('UNAUTHORIZED');
     if (!this.online()) throw new Error('AGENT_OFFLINE');
-    if(['code','verify','service-test','discard'].includes(action))throw new Error('USE_WORKFLOW_COMMAND');
+    if(['code','verify','service-test','discard','script-plan','script-run'].includes(action))throw new Error('USE_WORKFLOW_COMMAND');
     if(action==='plan'&&!this.capability('code.workflow'))throw new Error('WORKFLOW_UNAVAILABLE');
     if(['analyze','plan'].includes(action)&&this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
     const registry = await this.store.scripts(this.agentId);
@@ -59,6 +60,30 @@ export class TaskService {
     const payload=taskPayloadSchema.parse({...input,testDescription:action==='verify'?'Verifikasi: '+(proposal.verification?JSON.stringify(proposal.verification):project!.verifyCommand):action==='discard'?'Buang worktree terpisah hasil coding ini. Project aktif tidak diubah.':undefined,action,projectId:parent.payload.projectId,scriptId:parent.payload.scriptId,configRevision:parent.payload.configRevision,proposalId:proposal.id,proposalHash:proposal.hash,approvedPlan:proposal});
     if(Buffer.byteLength(JSON.stringify(payload))>MAX_PAYLOAD_BYTES-1024)throw new Error('WORKFLOW_PAYLOAD_TOO_LARGE');
     return this.store.create(actor,this.agentId,payload,`workflow:${action}:${parent.id}${action==='code'?'':':'+(requestId??randomUUID())}`);
+  }
+  async scriptPlan(actor:string,projectId:string,scriptId:string,request:ScriptRequest,prompt:string,requestId:string,input?:TaskInput):Promise<TaskRecord>{
+    if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');
+    if(!this.online()||!this.capability('script.oneshot'))throw new Error('SCRIPT_EXECUTION_UNAVAILABLE');
+    if(this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
+    const registry=await this.store.scripts(this.agentId);const project=registry?.projects.find(project=>project.id===projectId);
+    if(!project?.analysisEnabled||!project.scripts.some(script=>script.id===scriptId&&script.enabled!==false))throw new Error('UNKNOWN_PROJECT');
+    const payload=taskPayloadSchema.parse({...input,action:'script-plan',projectId,scriptId,configRevision:registry!.configRevision,prompt,scriptRequest:scriptRequestSchema.parse(request)});
+    return this.store.create(actor,this.agentId,payload,`script-plan:${actor}:${input?.voiceMessageId??requestId}`);
+  }
+  async scriptGuide(actor:string,projectId:string,reference?:string):Promise<TaskRecord>{
+    if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');
+    const candidates=reference?[await this.store.get(reference,actor)]:await this.store.scriptGuides?.(actor,this.agentId,projectId)??[];
+    const valid=candidates.filter((task):task is TaskRecord=>!!task&&task.actorId===actor&&task.agentId===this.agentId&&task.payload.projectId===projectId&&task.status==='completed'&&!task.cancelRequested&&!!task.result?.scriptProposal&&Date.parse(task.result.scriptProposal.expiresAt)>Date.now());
+    if(valid.length!==1)throw new Error(valid.length?'AMBIGUOUS_SCRIPT':'SCRIPT_GUIDE_UNAVAILABLE');return valid[0]!;
+  }
+  async prepareScriptRun(actor:string,parentId:string):Promise<TaskRecord>{
+    if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');
+    if(!this.online()||!this.capability('script.oneshot'))throw new Error('SCRIPT_EXECUTION_UNAVAILABLE');
+    const parent=await this.store.get(parentId,actor);const proposal=parent?.result?.scriptProposal;
+    if(!parent||parent.agentId!==this.agentId||parent.status!=='completed'||parent.cancelRequested||parent.result?.code!=='SCRIPT_PLAN_READY'||!proposal?.ready||Date.parse(proposal.expiresAt)<=Date.now())throw new Error('SCRIPT_PLAN_UNAVAILABLE');
+    const registry=await this.store.scripts(this.agentId);if(registry?.configRevision!==parent.payload.configRevision)throw new Error('REGISTRY_CHANGED');
+    const payload=taskPayloadSchema.parse({action:'script-run',projectId:parent.payload.projectId,scriptId:parent.payload.scriptId,configRevision:parent.payload.configRevision,scriptProposal:proposal});
+    return this.store.create(actor,this.agentId,payload,'script-run:'+parent.id);
   }
   async holdCoding(actor:string):Promise<number>{
     if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');

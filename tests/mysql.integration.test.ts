@@ -112,6 +112,15 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
     await expect(store.create(actor,agentId,codePayload,'blocked:'+randomUUID())).rejects.toThrow('PLAN_UNAVAILABLE');
     expect(await new MySqlTaskStore(pool).codingPlans(actor,agentId,'poc')).toEqual([]);
   });
+  it('persists script discussion and requires single-use approval before native execution dispatch',async()=>{
+    const plan=await store.create(actor,agentId,{...payload,action:'script-plan',prompt:'Inspect fixture',scriptRequest:{entrypoint:'fixture.cjs',ids:['1915'],prepare:true}},'script-plan:'+randomUUID());
+    const scriptProposal={id:randomUUID(),hash:'d'.repeat(64),entrypoint:'fixture.cjs',runtime:'node' as const,executable:'C:/node.exe',mode:'single-id' as const,ids:['1915'],summary:'Fixture; prints ID only',sourceHash:'e'.repeat(64),expiresAt:new Date(Date.now()+1800000).toISOString(),ready:true};
+    await pool.execute("UPDATE raa_tasks SET status='dispatched' WHERE id=?",[plan.id]);await store.event(agentId,{taskId:plan.id,eventId:randomUUID(),sequence:1,status:'completed',result:{code:'SCRIPT_PLAN_READY',scriptProposal}});
+    expect((await new MySqlTaskStore(pool).scriptGuides(actor,agentId,'poc')).map(task=>task.id)).toContain(plan.id);
+    const key='script-run:'+plan.id;const request=await store.create(actor,agentId,{...payload,action:'script-run',scriptProposal},key);expect(request.status).toBe('awaiting_approval');expect((await store.create(actor,agentId,{...payload,action:'script-run',scriptProposal},key)).id).toBe(request.id);
+    expect(await store.approve(request.approvalId!,'wrong-owner',true)).toBeUndefined();expect((await store.approve(request.approvalId!,actor,true))?.status).toBe('queued');expect(await store.approve(request.approvalId!,actor,true)).toBeUndefined();
+    await pool.execute("UPDATE raa_tasks SET status='dispatched' WHERE id=?",[request.id]);await store.event(agentId,{taskId:request.id,eventId:randomUUID(),sequence:1,status:'completed',result:{code:'SCRIPT_RUN_COMPLETED',scriptRuns:[{args:['1915'],status:'completed',exitCode:0,output:'fixture'}]}});
+  });
   it('reserves account operations, persists ordered results, and never replays a dispatched login',async()=>{
     const auth=store.auth;const command={id:randomUUID(),actorId:actor,action:'connect' as const,expiresAt:new Date(Date.now()+600000).toISOString()};
     const first=await auth.create(agentId,command);expect(first.status).toBe('pending');

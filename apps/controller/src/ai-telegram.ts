@@ -1,3 +1,4 @@
+import { scriptPrompt } from './script-prompts.js';
 import { randomUUID } from 'node:crypto';
 import { matchScriptLabels } from './script-matching.js';
 import type { CredentialService } from './credentials.js';
@@ -41,6 +42,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
     reset(actor);
     const generation=generations.get(actor)??0;
     try {
+      if(await scriptDiscussion(ctx,input,source))return;
       if(/\b(?:jangan|belum|tidak)\s+(?:(?:mulai|lanjut)\s+)?(?:koding|coding|mengedit|edit\s+kode)\b/i.test(input)){if(!options.tasks)throw new Error();await options.tasks.holdCoding(actor);}
       let question = input.trim(); let projectId: string | undefined; let scriptId: string | undefined; let scriptFromReply = false;
       const first = question.split(/\s+/)[0] ?? '';
@@ -66,6 +68,32 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
       await replyTask(ctx,task,selected.tasks);
     } catch { await ctx.reply('Investigasi belum selesai diproses. Periksa /tasks sebelum mengirim ulang, serta /projects, /use, koneksi Agent, dan konfigurasi analysis.'); }
   }
+  async function scriptDiscussion(ctx:Context,text:string,input?:TaskInput,force?:'info'|'prepare'):Promise<boolean>{
+    try{
+      if(/\b(?:cookies?|authorization|session|access_token)["']?\s*[:=]\s*\S+/i.test(text)){await ctx.reply('Jangan kirim credential melalui prompt. Gunakan .env lokal project atau form credential yang sesuai.');return true;}
+      let question=text.trim();let projectId:string|undefined;let anchor:string|undefined;
+      const first=question.split(/\s+/)[0]??'';
+      if(/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(first)){[projectId,anchor]=first.split('/');question=question.slice(first.length).trim();}
+      const request=scriptPrompt(question,force);if(!request)return false;
+      if(!options.tasks)throw new Error('SCRIPT_EXECUTION_UNAVAILABLE');
+      const actor=String(ctx.from!.id);const replied=ctx.message?.reply_to_message?.message_id;
+      const previous=replied?await options.tasks.store.taskByMessage?.(actor,String(ctx.chat!.id),replied):undefined;
+      const selected=await project(ctx,projectId??previous?.payload.projectId);
+      let scriptId=anchor;const usePrevious=request.prepare&&!request.entrypoint;
+      if(usePrevious){
+        const guide=await selected.tasks.scriptGuide(actor,selected.project.id,previous?.id);const proposal=guide.result!.scriptProposal!;
+        request.entrypoint=proposal.entrypoint;request.guideId=proposal.id;request.guideHash=proposal.hash;scriptId=guide.payload.scriptId;
+      }
+      scriptId??=selected.project.scripts.find(script=>script.role==='api'&&script.enabled!==false)?.id??selected.project.scripts.find(script=>script.enabled!==false)?.id;
+      if(!scriptId||!question||question.length>2000)throw new Error('SCRIPT_REQUEST_INVALID');
+      const task=await selected.tasks.scriptPlan(actor,selected.project.id,scriptId,request,redactText(question,options.secrets),String(ctx.update.update_id),input);await replyTask(ctx,task,selected.tasks);return true;
+    }catch(error){
+      const code=error instanceof Error?error.message:'';
+      await ctx.reply(code==='AMBIGUOUS_SCRIPT'?'Ada beberapa script yang dibahas. Balas pesan cara pakai script yang dipilih, atau sebut path script dan ID secara lengkap.':code==='NUMERIC_IDS_REQUIRED'?'Untuk eksekusi sekali jalan, sebut ID numerik terpisah spasi, misalnya: jalankan update-canva-login.js untuk ID 1 2 3. Flag, command shell dan argumen lain belum didukung.':code==='SCRIPT_GUIDE_UNAVAILABLE'?'Belum ada pembahasan script yang valid. Cari script dan jelaskan cara pakainya dahulu, atau sebut nama file pada permintaan eksekusi.':'Permintaan script belum dijadwalkan. Periksa Agent terbaru, akun Codex, project aktif, dan argumen. Tidak ada script yang dijalankan.');return true;
+    }
+  }
+  bot.command('scriptinfo',ctx=>scriptDiscussion(ctx,ctx.match,undefined,'info'));
+  bot.command('execscript',ctx=>scriptDiscussion(ctx,ctx.match,undefined,'prepare'));
   bot.command('projects',async ctx => {
     try { const registry = await options.tasks?.store.scripts(options.tasks.agentId);
       await ctx.reply(registry ? registry.projects.map(value => `${value.id} — ${value.name}\nAI: ${value.analysisEnabled ? 'read-only' : 'nonaktif'}`).join('\n\n') : 'Registry belum tersedia.');
@@ -128,6 +156,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
         if(task)await replyTask(ctx,task,selected.tasks);else await ctx.reply('Approval sudah digunakan atau kedaluwarsa. Periksa /tasks.');
       }catch(error){await ctx.reply(error instanceof Error&&error.message==='AMBIGUOUS_PLAN'?'Ada beberapa rencana. Balas pesan rencana yang dipilih dengan “gas koding”, atau kirim gas koding <task-id>.':'Belum ada satu rencana valid untuk disetujui. Minta strategi perbaikan dahulu; rencana lama mungkin diblokir, sudah dipakai, atau kedaluwarsa.');}return;
     }
+    if(await scriptDiscussion(ctx,text.replace(/^@codex\s*/i,''),input))return;
     if (/^@codex(?:\s|$)/i.test(text)) { await diagnose(ctx,text.replace(/^@codex\s*/i,''),input,/\b(perbaiki|benahi|fix)\b/i.test(text)?'plan':'analyze'); return; }
     if(/^(?:(?:tolong|coba|bantu)\s+)?(?:uji|tes|test)\b/i.test(text)){await serviceRequest(ctx,text,input,true);return;}
     if(/^(?:(?:tolong|coba|bantu)\s+)?(?:perbaiki|benahi|fix)\b/i.test(text)){await diagnose(ctx,text,input,'plan');return;}

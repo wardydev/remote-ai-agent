@@ -9,3 +9,10 @@ export const credentialResultSchema = z.object({id:z.string().uuid(),ok:z.boolea
 export type CredentialRequest = z.infer<typeof credentialRequestSchema>;
 export type CredentialResult = z.infer<typeof credentialResultSchema>;
 export type Proposal = z.infer<typeof proposalSchema>;
+
+export const scriptRequestSchema=z.object({entrypoint:workflowPath.optional(),ids:z.array(z.string().regex(/^\d{1,20}$/)).max(20).default([]),prepare:z.boolean().default(false),guideId:z.string().uuid().optional(),guideHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict().refine(value=>new Set(value.ids).size===value.ids.length,'Duplicate IDs are not allowed').refine(value=>!!value.guideId===!!value.guideHash,'Guide reference required');
+export const scriptProposalSchema=z.object({id:z.string().uuid(),hash:z.string().regex(/^[a-f0-9]{64}$/),entrypoint:workflowPath,runtime:z.enum(['node','php']),executable:z.string().min(1).max(300),mode:z.enum(['single-id','ids-list','no-args','unknown']),ids:z.array(z.string().regex(/^\d{1,20}$/)).max(20),summary:z.string().min(1).max(1400),sourceHash:z.string().regex(/^[a-f0-9]{64}$/),expiresAt:z.string().datetime(),ready:z.boolean()}).strict();
+export const scriptRunResultSchema=z.object({args:z.array(z.string().regex(/^\d{1,20}$/)).max(20),status:z.enum(['completed','failed','timeout','cancelled','unknown','skipped']),exitCode:z.number().int().nullable(),output:z.string().max(300)}).strict();
+export type ScriptProposal=z.infer<typeof scriptProposalSchema>;
+export type ScriptRequest=z.infer<typeof scriptRequestSchema>;
+export type ScriptRunResult=z.infer<typeof scriptRunResultSchema>;

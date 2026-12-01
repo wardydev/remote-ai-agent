@@ -23,7 +23,7 @@ export class ScriptSupervisor {
   async execute(task: ScriptTask): Promise<void> {
     if (this.ledger.get(task.id)) { this.ledger.replay(task.id); return; }
     if (Date.parse(task.expiresAt) <= Date.now()) { this.ledger.reject(task, { code: 'EXPIRED' }); return; }
-    if (Date.parse(task.expiresAt) > Date.now()+(['code','verify','service-test','discard'].includes(task.payload.action)?660_000:180_000)) { this.ledger.reject(task, { code: 'POLICY_DENIED' }); return; }
+    if (Date.parse(task.expiresAt) > Date.now()+(['code','verify','service-test','discard','script-run'].includes(task.payload.action)?660_000:180_000)) { this.ledger.reject(task, { code: 'POLICY_DENIED' }); return; }
     if (task.payload.configRevision !== this.registry.snapshot.configRevision) { this.ledger.reject(task, { code: 'CONFIG_CHANGED' }); return; }
     if (!this.registry.get(task.payload.projectId, task.payload.scriptId) || !validApproval(task, this.secret)) {
       this.ledger.reject(task, { code: 'POLICY_DENIED' }); return;
@@ -34,13 +34,14 @@ export class ScriptSupervisor {
       this.ledger.reject(task,{ code: 'POLICY_DENIED' }); return;
     }
     const key = `${task.payload.projectId}/${task.payload.scriptId}`;
-    if ((task.payload.action !== 'analyze' && this.active.has(key)) || (mutating(task.payload.action) && this.mutationProjects.has(task.payload.projectId))) { this.ledger.reject(task, { code: 'BUSY' }); return; }
+    const exclusive=!['analyze','status','logs','script-plan'].includes(task.payload.action);
+    if ((exclusive && this.active.has(key)) || (mutating(task.payload.action) && this.mutationProjects.has(task.payload.projectId))) { this.ledger.reject(task, { code: 'BUSY' }); return; }
     let accepted: ReturnType<ExecutionLedger['accept']>;
     try { accepted = this.ledger.accept(task); }
     catch { this.ledger.reject(task, { code: 'POLICY_DENIED' }); return; }
     if (accepted === 'duplicate') { this.ledger.replay(task.id); return; }
     if (accepted === 'busy') { this.ledger.reject(task, { code: 'BUSY' }); return; }
-    if (task.payload.action !== 'analyze') this.active.add(key);
+    if (exclusive) this.active.add(key);
     if (mutating(task.payload.action)) this.mutationProjects.add(task.payload.projectId);
     try {
       this.ledger.emit(task.id, 'running');
@@ -59,7 +60,7 @@ export class ScriptSupervisor {
           break;
         }
         case 'start': result = await this.start(task, key); break;
-        case 'plan': case 'code': case 'verify': case 'discard': case 'service-test': case 'analyze': result = this.analyze ? await this.analyze(task) : { code: 'POLICY_DENIED' }; break;
+        case 'script-plan': case 'script-run': case 'plan': case 'code': case 'verify': case 'discard': case 'service-test': case 'analyze': result = this.analyze ? await this.analyze(task) : { code: 'POLICY_DENIED' }; break;
         case 'stop': result = await this.stopAll(task,plan); break;
         case 'restart': {
           const stopped = await this.stopAll(task,plan);
@@ -70,11 +71,11 @@ export class ScriptSupervisor {
         }
       }
       const unknown = result.processStatus === 'unknown';
-      const failed = ['SCRIPT_FAILED', 'EXECUTION_FAILED', 'POLICY_DENIED', 'EXPIRED', 'CONFIG_CHANGED','PORT_IN_USE','API_NOT_READY','DEPENDENCY_NOT_READY','TAKEOVER_REQUIRED','ANALYSIS_FAILED','ANALYSIS_TIMEOUT','ANALYSIS_INTERRUPTED','WORKFLOW_FAILED','BUSY'].includes(result.code);
-      this.ledger.emit(task.id, result.code === 'ANALYSIS_CANCELLED' ? 'cancelled' : unknown ? 'unknown' : failed ? 'failed' : 'completed', result);
+      const failed = ['SCRIPT_FAILED', 'EXECUTION_FAILED', 'POLICY_DENIED', 'EXPIRED', 'CONFIG_CHANGED','PORT_IN_USE','API_NOT_READY','DEPENDENCY_NOT_READY','TAKEOVER_REQUIRED','ANALYSIS_FAILED','ANALYSIS_TIMEOUT','ANALYSIS_INTERRUPTED','WORKFLOW_FAILED','SCRIPT_RUN_FAILED','BUSY'].includes(result.code);
+      this.ledger.emit(task.id, ['ANALYSIS_CANCELLED','SCRIPT_RUN_CANCELLED'].includes(result.code) ? 'cancelled' : unknown ? 'unknown' : failed ? 'failed' : 'completed', result);
     } catch {
       this.ledger.emit(task.id, 'unknown', { code: 'PROCESS_UNKNOWN', processStatus: 'unknown',text: 'Diagnostik: EXECUTION_OBSERVATION_FAILED. Operasi/pemeriksaan OS gagal; raw command dan credential tidak dikirim. Gunakan worker:inspect lokal.' });
-    } finally { if (task.payload.action !== 'analyze') this.active.delete(key); if (mutating(task.payload.action)) this.mutationProjects.delete(task.payload.projectId); }
+    } finally { if (exclusive) this.active.delete(key); if (mutating(task.payload.action)) this.mutationProjects.delete(task.payload.projectId); }
   }
   private async stopAll(task: ScriptTask,plan: string[]): Promise<TaskResult> {
     let result: TaskResult = { code: 'NOT_RUNNING',processStatus: 'stopped' };
@@ -174,7 +175,7 @@ export class ScriptSupervisor {
       const task = this.ledger.get(id);
       if (!task || this.active.has(`${task.task.payload.projectId}/${task.task.payload.scriptId}`)) continue;
       if (task.status !== 'unknown') { this.ledger.replay(id); continue; }
-      if (['analyze','plan','code','verify','service-test','discard'].includes(task.task.payload.action)) continue; // Analysis runner owns interruption reconciliation.
+      if (['analyze','plan','code','script-plan','verify','service-test','discard','script-run'].includes(task.task.payload.action)) continue; // Analysis runner owns interruption reconciliation.
       const key = `${task.task.payload.projectId}/${task.task.payload.scriptId}`;
       const managed = this.ledger.process(key);
       if (task.task.payload.action === 'logs') {

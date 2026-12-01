@@ -12,7 +12,7 @@ function fixture(intent?: IntentProvider) {
   const task: TaskRecord = { id: randomUUID(),actorId: '123',agentId: 'rdp-01',status: 'queued',sequence: 0,version: 1,
     expiresAt: Date.now()+120_000,approvalId: randomUUID(),payload: { action: 'stop',projectId: 'poc',scriptId: 'dummy',configRevision: 'a'.repeat(64),lines: 50 } };
   const service = { agentId: 'rdp-01',online: vi.fn(() => true),submit: vi.fn(async () => task),approve: vi.fn(async () => ({ ...task,status: 'queued' })),
-    holdCoding:vi.fn(async()=>1),approveCoding:vi.fn(async()=>({...task,status:'queued'})),store: { notifyTarget: vi.fn(async () => {}),list: vi.fn(async () => [task]),get: vi.fn(async () => task),scripts: vi.fn(async () => ({ configRevision: 'a'.repeat(64),projects: [{ id: 'bot-check',name: 'Bot',analysisEnabled: true,scripts: [{ id: 'api',role: 'api',type: 'long-running' },{ id: 'bot-login',role: 'bot-login',type: 'long-running' }] }] })),cancel: vi.fn(async () => true),useProject: vi.fn(async () => {}) } };
+    scriptPlan:vi.fn(async()=>({...task,payload:{...task.payload,action:'script-plan' as const}})),prepareScriptRun:vi.fn(async()=>({...task,payload:{...task.payload,action:'script-run' as const},status:'awaiting_approval' as const})),scriptGuide:vi.fn(),holdCoding:vi.fn(async()=>1),approveCoding:vi.fn(async()=>({...task,status:'queued'})),store: { notifyTarget: vi.fn(async () => {}),list: vi.fn(async () => [task]),get: vi.fn(async () => task),scripts: vi.fn(async () => ({ configRevision: 'a'.repeat(64),projects: [{ id: 'bot-check',name: 'Bot',analysisEnabled: true,scripts: [{ id: 'api',role: 'api',type: 'long-running' },{ id: 'bot-login',role: 'bot-login',type: 'long-running' }] }] })),cancel: vi.fn(async () => true),useProject: vi.fn(async () => {}) } };
   const bot = createTelegramBot('123456:fake-token',123,new AgentRegistry(),{ read: vi.fn() },{ defaultAgentId: 'rdp-01',defaultProjectId: 'bot-check',intent,tasks: service as unknown as TaskService });
   bot.botInfo = { id: 999,is_bot: true,first_name: 'Test',username: 'test_bot',can_join_groups: false,can_read_all_group_messages: false,
     supports_inline_queries: false,supports_guest_queries: false,needs_inline_query_location: false,can_connect_to_business: false,has_main_web_app: false,
@@ -52,6 +52,14 @@ describe('task Telegram commands with fake delivery', () => {
   });
   it('blocks old coding context and still plans a concrete issue in a read-only request',async()=>{
     const f=fixture();await sequence(f)('coba perbaiki timeout service api, jangan koding dulu');expect(f.service.holdCoding).toHaveBeenCalledOnce();expect(f.service.approveCoding).not.toHaveBeenCalled();expect(f.service.submit).toHaveBeenCalledWith('123','plan','bot-check','api',50,expect.any(Number),expect.stringContaining('timeout'));
+  });
+  it('searches a script through read-only planning, and prepares ID execution without approving it',async()=>{
+    const f=fixture();const send=sequence(f);
+    await send('/codex bot-check/api cari update-canva-login.js dan jelaskan cara pakainya, jangan jalankan dulu');expect(f.service.scriptPlan).toHaveBeenLastCalledWith('123','bot-check','api',expect.objectContaining({prepare:false,entrypoint:'update-canva-login.js'}),expect.any(String),expect.any(String),undefined);expect(f.service.submit).not.toHaveBeenCalled();
+    await send('Jalankan update-canva-login.js untuk ID 1 2 3');expect(f.service.scriptPlan).toHaveBeenLastCalledWith('123','bot-check','api',expect.objectContaining({prepare:true,ids:['1','2','3']}),expect.any(String),expect.any(String),undefined);expect(f.service.approve).not.toHaveBeenCalled();expect(f.service.prepareScriptRun).not.toHaveBeenCalled();
+  });
+  it('keeps a question about status detection in code as analysis rather than process status',async()=>{
+    const f=fixture();await sequence(f)('/codex bot-check/api cek cara pengecekan patter status bot check chatgpt');expect(f.service.submit).toHaveBeenCalledWith('123','analyze','bot-check','api',50,expect.any(Number),expect.stringContaining('patter status'));
   });
   it('queues stop immediately and stores the delivery target', async () => {
     const f = fixture(); await f.bot.handleUpdate(f.message('/stop poc/dummy'));

@@ -92,8 +92,12 @@ export function installDashboard(app: FastifyInstance,config: ControllerConfig,s
     return await services.tasks.approve(id,actor,accept) ?? reply.code(409).send({ error: 'APPROVAL_EXPIRED' });
   }));
   app.post('/dashboard/api/workflows/:id',safe(async request=>{
-    const {id}=z.object({id:z.string().uuid()}).parse(request.params);const {action,requestId}=z.object({action:z.enum(['code','verify','discard']),requestId:z.string().uuid().optional()}).strict().parse(request.body);
-    return services.tasks.prepareWorkflow(actor,id,action,requestId);
+    const {id}=z.object({id:z.string().uuid()}).parse(request.params);const {action,requestId}=z.object({action:z.enum(['code','verify','discard','script-run']),requestId:z.string().uuid().optional()}).strict().parse(request.body);
+    return action==='script-run'?services.tasks.prepareScriptRun(actor,id):services.tasks.prepareWorkflow(actor,id,action,requestId);
+  }));
+  app.post('/dashboard/api/script-plans',safe(async request=>{
+    const input=z.object({projectId:resourceId,scriptId:resourceId,prompt:z.string().min(1).max(2000),entrypoint:z.string().min(1).max(180),ids:z.array(z.string().regex(/^\d{1,20}$/)).max(20).default([]),prepare:z.boolean().default(false),requestId:z.string().uuid()}).strict().parse(request.body);
+    return services.tasks.scriptPlan(actor,input.projectId,input.scriptId,{entrypoint:input.entrypoint,ids:input.ids,prepare:input.prepare},input.prompt,input.requestId);
   }));
   app.post('/dashboard/api/service-tests',safe(async request=>{
     const input=z.object({projectId:resourceId,testId:resourceId,credentialId:resourceId.optional(),credentialVersion:z.string().uuid().optional(),requestId:z.string().uuid()}).strict().parse(request.body);

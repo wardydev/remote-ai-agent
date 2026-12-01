@@ -109,6 +109,7 @@ export class ScriptRegistry {
     return this.config.allowedExecutables.map(canonical).find(file => runtime === 'php' ? /^php(?:\.exe)?$/i.test(path.basename(file)) : file === realpathSync(process.execPath));
   }
   private runtimes(): Array<'php'|'node'> { return (['php','node'] as const).filter(runtime => !!this.executable(runtime)); }
+  runtimeExecutable(runtime:'node'|'php'):string|undefined{return this.executable(runtime);}
   get(projectId: string, scriptId: string): RegisteredScript | undefined { const value = this.scripts.get(`${projectId}/${scriptId}`); return value?.enabled === false ? undefined : value; }
   project(id: string): RegisteredProject | undefined { return this.projects.get(id); }
   fingerprint(projectId: string, scriptId: string): string {

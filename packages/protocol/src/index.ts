@@ -69,7 +69,7 @@ export const agentEventSchema = z.discriminatedUnion('type', [
   z.object({...envelope,type:z.literal('credential.result'),payload:credentialResultSchema}).strict(),
   z.object({ ...envelope, type: z.literal('agent.register'), payload: z.object({
     agentVersion: z.literal('0.1.0'), metrics: metricsSchema,
-    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry','codex.auth','code.workflow','service.testing'])).min(1).max(8),
+    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry','codex.auth','code.workflow','service.testing','script.oneshot'])).min(1).max(9),
   }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('agent.heartbeat'), payload: z.object({ metrics: metricsSchema }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('codex.usage.result'), payload: z.object({

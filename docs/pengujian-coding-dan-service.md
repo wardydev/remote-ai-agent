@@ -318,3 +318,5 @@ Integration test memakai Agent ID uji terpisah dan melakukan cleanup. Jangan ara
 Verifikasi implementasi sebelumnya: **328 tes unit lulus**, typecheck dan build berhasil. Tes MySQL langsung dari lingkungan Codex terhalang `connect EPERM 127.0.0.1:3306`; pengujian Windows/Telegram dalam panduan ini belum dinyatakan lulus sampai hasil aktual dicatat.
 
 Referensi konfigurasi dan batas implementasi: [AI integration](ai-integration.md#rencana-perbaikan-coding-dengan-approval-dan-pengujian-service).
+
+Untuk skenario mencari script Node/PHP dan menjalankannya dengan batch ID melalui Agent, gunakan [pengujian script sekali jalan](script-sekali-jalan.md#pengujian-awal-di-rdp-tanpa-menyentuh-service-nyata). Fitur ini memakai proposal dan approval terpisah dari coding.

@@ -98,6 +98,8 @@ Untuk PoC Codex, buat repository terpisah dengan Git pada folder uji tanpa crede
 
 ## Validasi dan batas fase
 
+Pencarian script, penjelasan Codex dan eksekusi native oleh Agent setelah approval: [script sekali jalan](docs/script-sekali-jalan.md).
+
 Untuk menguji analisis, persetujuan “gas koding”, hold “jangan koding dulu”, worktree, dan pengujian service dari Telegram/dashboard, ikuti [panduan pengujian coding dan service](docs/pengujian-coding-dan-service.md).
 
 Test meliputi autentikasi owner/Agent, transport aman, batas protocol, stale presence, handshake nyata, reconnect registration replacement, dan identity mismatch. Test tidak memanggil Telegram, DeepInfra, atau OpenAI. Test handshake memerlukan izin membuka port loopback.

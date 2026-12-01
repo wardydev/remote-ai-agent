@@ -29,7 +29,7 @@ export class MySqlCodexAuthStore implements AuthStore{
    if(existing[0]){if(existing[0].agent_id!==agentId||existing[0].actor_id!==command.actorId||existing[0].action!==command.action)throw new Error('REQUEST_CONFLICT');return operation(existing[0]);}
    await c.execute("INSERT IGNORE INTO raa_codex_auth_state(agent_id,updated_at) VALUES(?,?)",[agentId,Date.now()]);
    const [states]=await c.execute<RowDataPacket[]>('SELECT active_operation_id FROM raa_codex_auth_state WHERE agent_id=? FOR UPDATE',[agentId]);
-   const [tasks]=await c.execute<RowDataPacket[]>("SELECT id FROM raa_tasks WHERE agent_id=? AND action IN ('analyze','plan','code','verify') AND status IN ('queued','dispatched','accepted','running','unknown') LIMIT 1",[agentId]);
+   const [tasks]=await c.execute<RowDataPacket[]>("SELECT id FROM raa_tasks WHERE agent_id=? AND action IN ('analyze','plan','code','script-plan','verify') AND status IN ('queued','dispatched','accepted','running','unknown') LIMIT 1",[agentId]);
    if(states[0]?.active_operation_id||tasks.length)throw new Error('CODEX_BUSY');
    const now=Date.now();await c.execute("INSERT INTO raa_codex_auth_operations(id,agent_id,actor_id,action,status,expires_at,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?,?)",[command.id,agentId,command.actorId,command.action,Date.parse(command.expiresAt),now,now]);
    await c.execute('UPDATE raa_codex_auth_state SET active_operation_id=?,updated_at=? WHERE agent_id=?',[command.id,now,agentId]);

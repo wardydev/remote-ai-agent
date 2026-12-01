@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { ScriptExecution } from './script-execution.js';
 import { CodeWorkflow } from './code-workflow.js';
 import { CredentialVault } from './credential-vault.js';
 import { testService } from './service-testing.js';
@@ -18,6 +19,7 @@ export class AgentTaskRuntime {
   readonly auth?:CodexAuthCoordinator;
   readonly vault:CredentialVault;
   private readonly privacyReady:Promise<boolean>;
+  private readonly scripts:ScriptExecution;
   private readonly workflow:CodeWorkflow;
   private readonly supervisor: ScriptSupervisor;
   private readonly analysis: CodexAnalysis;
@@ -26,7 +28,7 @@ export class AgentTaskRuntime {
   private stopped = false;
   private authStopping=false;
   private readonly leaseTimer: ReturnType<typeof setInterval>;
-  constructor(directory: string, registryFile: string, secret: string, codexExecutable?: string,authOptions?:{enabled:boolean;quiesceUsage:()=>Promise<boolean>;codingEnabled?:boolean;testingEnabled?:boolean}) {
+  constructor(directory: string, registryFile: string, secret: string, codexExecutable?: string,authOptions?:{enabled:boolean;quiesceUsage:()=>Promise<boolean>;codingEnabled?:boolean;testingEnabled?:boolean;oneShotEnabled?:boolean}) {
     this.registry = new ScriptRegistry(registryFile);
     this.ledger = new ExecutionLedger(path.join(directory,'agent.sqlite'));
     const secrets = Object.entries(process.env).filter(([key]) => /TOKEN|PASSWORD|SECRET|API_KEY/i.test(key)).map(([,value]) => value ?? '');
@@ -34,7 +36,8 @@ export class AgentTaskRuntime {
     this.analysis = new CodexAnalysis(this.registry,this.ledger,logs,directory,secrets,codexExecutable,undefined,undefined,()=>this.auth?{generation:this.auth.state().generation,credentialStore:this.auth.credentialStore}:undefined);
     if(authOptions?.enabled)this.auth=new CodexAuthCoordinator(this.ledger,secret,{executable:codexExecutable,quiesceUsage:authOptions.quiesceUsage});
     this.vault=new CredentialVault(directory,cookie=>{const values=[cookie,...cookie.split(';').map(part=>part.slice(part.indexOf('=')+1).trim())];for(const value of values.filter(value=>value.length>=6)){for(const variant of [value,encodeURIComponent(value),Buffer.from(value).toString('base64')])if(!secrets.includes(variant))secrets.push(variant);}});this.privacyReady=this.vault.primeSecrets().then(()=>true,()=>false);this.workflow=new CodeWorkflow(this.registry,this.ledger,this.analysis,directory,secret,codexExecutable,undefined,secrets);
-    this.supervisor = new ScriptSupervisor(this.registry,this.ledger,logs,secret,undefined,undefined,undefined,task => task.payload.action==='analyze'?this.analysis.run(task):task.payload.action==='service-test'?(authOptions?.testingEnabled?testService(task,this.registry,this.vault):Promise.resolve({code:'POLICY_DENIED'})):authOptions?.codingEnabled?this.workflow.run(task):Promise.resolve({code:'POLICY_DENIED'}));
+    this.scripts=new ScriptExecution(this.registry,this.ledger,this.analysis,directory,secret,secrets);
+    this.supervisor = new ScriptSupervisor(this.registry,this.ledger,logs,secret,undefined,undefined,undefined,task => ['script-plan','script-run'].includes(task.payload.action)?authOptions?.oneShotEnabled?(task.payload.action==='script-plan'?this.scripts.plan(task):this.scripts.run(task)):Promise.resolve({code:'POLICY_DENIED'}):task.payload.action==='analyze'?this.analysis.run(task):task.payload.action==='service-test'?(authOptions?.testingEnabled?testService(task,this.registry,this.vault):Promise.resolve({code:'POLICY_DENIED'})):authOptions?.codingEnabled?this.workflow.run(task):Promise.resolve({code:'POLICY_DENIED'}));
     this.leaseTimer = setInterval(() => {
       try {
         this.ledger.renew();
@@ -46,16 +49,16 @@ export class AgentTaskRuntime {
   }
   execute(task: ScriptTask): void {
     if (this.stopped) return;
-    if(['analyze','plan','code'].includes(task.payload.action)&&this.auth?.blocksAnalysis()){
+    if(['analyze','plan','code','script-plan'].includes(task.payload.action)&&this.auth?.blocksAnalysis()){
       if(this.ledger.get(task.id))this.ledger.replay(task.id);else this.ledger.reject(task,{code:'BUSY',text:'Codex sedang login/belum terverifikasi. Periksa modul Akun Codex; API dan PHP tetap tersedia.'});return;
     }
-    const work = (async()=>{if(['analyze','plan','code','logs'].includes(task.payload.action)&&!await this.privacyReady){this.ledger.reject(task,{code:'POLICY_DENIED',text:'Vault/redaksi credential belum siap. Periksa storage privat Agent sebelum membaca log atau menjalankan investigasi.'});return;}await this.supervisor.execute(task);})().catch(() => { /* ledger is fail-closed */ }).finally(() => {
+    const work = (async()=>{if(['analyze','plan','code','logs','script-plan','script-run'].includes(task.payload.action)&&!await this.privacyReady){this.ledger.reject(task,{code:'POLICY_DENIED',text:'Vault/redaksi credential belum siap. Periksa storage privat Agent sebelum membaca log atau menjalankan investigasi.'});return;}await this.supervisor.execute(task);})().catch(() => { /* ledger is fail-closed */ }).finally(() => {
       this.active.delete(work);
       if (this.stopped && !this.active.size&&!this.authStopping) this.closeLedger();
     });
     this.active.add(work);
   }
-  cancel(id: string,actor: string): void { if (!this.stopped) this.analysis.cancel(id,actor); }
+  cancel(id: string,actor: string): void { if (!this.stopped) {this.analysis.cancel(id,actor);this.scripts.cancel(id,actor);} }
   change(change: RegistryChange): RegistryChangeResult {
     if (this.stopped) return { id: change.id,status: 'rejected',code: 'DISABLED',configRevision: this.registry.snapshot.configRevision };
     const previous = this.ledger.registryResult(change.id); if (previous) return previous;
@@ -81,7 +84,7 @@ export class AgentTaskRuntime {
   stop(): void {
     if(this.stopped)return;
     this.stopped = true;
-    this.analysis.stop();
+    this.analysis.stop();this.scripts.stop();
     if(this.auth){this.authStopping=true;void this.auth.stop().catch(()=>{}).finally(()=>{this.authStopping=false;if(!this.active.size)this.closeLedger();});}
     if (!this.active.size&&!this.authStopping) this.closeLedger();
   }

@@ -22,6 +22,8 @@ export const telegramCommands = [
   { command: 'restart', description: 'Restart script terdaftar' },
   { command: 'logs', description: 'Log script yang disanitasi' },
   { command: 'projects',description: 'Project terdaftar' },{ command: 'use',description: 'Pilih project aktif' },
+  {command:'scriptinfo',description:'Cari script dan jelaskan cara pakainya'},
+  {command:'execscript',description:'Siapkan script sekali jalan dengan approval'},
   {command:'fix',description:'Identifikasi dan rencana perbaikan sebelum coding'},
   {command:'testservice',description:'Uji endpoint terdaftar dengan approval'},
   { command: 'codex',description: 'Investigasi kode/log read-only' },{ command: 'cancel',description: 'Batalkan investigasi Codex' },
@@ -52,7 +54,7 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
     await next();
   });
   bot.command(['start', 'help'], ctx => ctx.reply(
-    'Remote AI Agent\n/agents /status /usage\n/projects /use <project>\n/tasks [task-id]\n/scripts [project/script]\n/run project/script\n/stop project/script\n/restart project/script\n/logs project/script [1-100]\n/codex [project/script] <pertanyaan> atau @codex <pertanyaan>\n/fix project/script <masalah> — rencana sebelum coding\n/testservice project/test-id [credential-id] — approval pengujian\n/cancel <task-id> — investigasi\n/cancelvoice — batalkan transkripsi\nInstruksi bahasa alami tersedia jika intent AI aktif. Start/stop/restart langsung jika target jelas. Stop/restart API mencakup dependants. Voice tersedia jika modul aktif. Coding memerlukan rencana dan approval. Balas rencana dengan “gas koding”; “jangan koding dulu” menahan coding.',
+    'Remote AI Agent\n/agents /status /usage\n/projects /use <project>\n/tasks [task-id]\n/scripts [project/script]\n/run project/script\n/stop project/script\n/restart project/script\n/logs project/script [1-100]\n/codex [project/script] <pertanyaan> atau @codex <pertanyaan>\n/fix project/script <masalah> — rencana sebelum coding\n/scriptinfo [project/script] <file/pertanyaan>\n/execscript [project/script] <file> [ID...] — siapkan approval\n/testservice project/test-id [credential-id] — approval pengujian\n/cancel <task-id> — investigasi\n/cancelvoice — batalkan transkripsi\nInstruksi bahasa alami tersedia jika intent AI aktif. Start/stop/restart langsung jika target jelas. Stop/restart API mencakup dependants. Voice tersedia jika modul aktif. Coding memerlukan rencana dan approval. Balas rencana dengan “gas koding”; “jangan koding dulu” menahan coding.',
   ));
   bot.command('agents', ctx => {
     const agents = registry.list();

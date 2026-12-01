@@ -6,7 +6,8 @@ import type { TaskRecord } from './task-store.js';
 
 export function workflowKeyboard(task:TaskRecord):InlineKeyboard|undefined {
   if(task.cancelRequested)return;
-  if(task.status==='awaiting_approval'&&task.approvalId)return new InlineKeyboard().text(task.payload.action==='code'?'Setujui & Mulai Coding':task.payload.action==='service-test'?'Setujui Pengujian':'Setujui Verifikasi',`ap:${task.approvalId}:yes`).text('Tolak',`ap:${task.approvalId}:no`);
+  if(task.status==='awaiting_approval'&&task.approvalId)return new InlineKeyboard().text(task.payload.action==='script-run'?'Setujui Eksekusi Script':task.payload.action==='code'?'Setujui & Mulai Coding':task.payload.action==='service-test'?'Setujui Pengujian':'Setujui Verifikasi',`ap:${task.approvalId}:yes`).text('Tolak',`ap:${task.approvalId}:no`);
+  if(task.status==='completed'&&task.result?.code==='SCRIPT_PLAN_READY')return new InlineKeyboard().text('Tinjau Eksekusi Script',`sr:${task.id}`);
   if(task.status==='completed'&&task.result?.code==='PLAN_READY')return new InlineKeyboard().text('Tinjau approval coding',`wf:${task.id}:code`);
   if(task.status==='completed'&&task.result?.code==='CODE_READY')return new InlineKeyboard().text('Siapkan pengujian worktree',`wf:${task.id}:verify`).text('Tinjau Buang Worktree',`wf:${task.id}:discard`);
 }
@@ -61,6 +62,11 @@ export function installTaskCommands(bot: Bot, tasks?: TaskService): void {
   for (const [command,action] of [['run','start'],['stop','stop'],['restart','restart'],['logs','logs']] as const) {
     bot.command(command, ctx => submit(ctx,action,ctx.match.trim()));
   }
+  bot.callbackQuery(/^sr:([a-f0-9-]{36})$/i,async ctx=>{
+    if(!tasks){await ctx.answerCallbackQuery({text:'Script execution belum aktif.'});return;}
+    try{const task=await tasks.prepareScriptRun(String(ctx.from.id),ctx.match[1]!);await ctx.answerCallbackQuery({text:'Tinjau command dan dampak, lalu setujui.'});await replyTask(ctx,task,tasks);}
+    catch{await ctx.answerCallbackQuery({text:'Rencana tidak valid, sudah kedaluwarsa, atau Agent belum siap.'});}
+  });
   bot.callbackQuery(/^wf:([a-f0-9-]{36}):(code|verify|discard)$/i,async ctx=>{
     if(!tasks){await ctx.answerCallbackQuery({text:'Workflow belum aktif.'});return;}
     try{const task=await tasks.prepareWorkflow(String(ctx.from.id),ctx.match[1]!,ctx.match[2] as 'code'|'verify'|'discard',String(ctx.update.update_id));await ctx.answerCallbackQuery({text:'Tinjau rencana dan setujui task berikut.'});await replyTask(ctx,task,tasks);}

@@ -43,7 +43,7 @@ export class CodexAnalysis {
   }
   cancel(id: string,actor: string): void {
     const task = this.ledger.get(id);
-    if (!task || task.task.actorId !== actor || !['analyze','plan','code'].includes(task.task.payload.action) || !['accepted','running','unknown'].includes(task.status)) return;
+    if (!task || task.task.actorId !== actor || !['analyze','plan','code','script-plan'].includes(task.task.payload.action) || !['accepted','running','unknown'].includes(task.status)) return;
     this.cancelled.add(id);
     if (this.active?.id === id && this.active.actor === actor) this.active.abort.abort();
   }
@@ -51,7 +51,7 @@ export class CodexAnalysis {
   async recover(): Promise<void> {
     if (this.recovering) return this.recovering;
     this.recovering = (async () => {
-      for (const entry of this.ledger.unfinished().filter(value => ['analyze','plan','code','verify'].includes(value.task.payload.action))) {
+      for (const entry of this.ledger.unfinished().filter(value => ['analyze','plan','code','script-plan','verify'].includes(value.task.payload.action))) {
         if (entry.task.id === this.active?.id) continue;
         const job = this.ledger.analysisJob(entry.task.id);
         // Unknown identity means a crash in the spawn gap; operator must verify
@@ -81,7 +81,7 @@ export class CodexAnalysis {
     await this.recover();
     if(Date.parse(task.expiresAt)<=Date.now())return {code:'EXPIRED'};
     if (this.stopping) return { code: 'ANALYSIS_INTERRUPTED',text: 'Agent sedang berhenti; investigasi tidak dimulai.' };
-    if (this.active || this.ledger.unfinished().some(value => ['analyze','plan','code','verify'].includes(value.task.payload.action) && value.task.id !== task.id)) return { code: 'BUSY',text: 'Investigasi sebelumnya masih aktif atau memerlukan penyelesaian lokal.' };
+    if (this.active || this.ledger.unfinished().some(value => ['analyze','plan','code','script-plan','verify'].includes(value.task.payload.action) && value.task.id !== task.id)) return { code: 'BUSY',text: 'Investigasi sebelumnya masih aktif atau memerlukan penyelesaian lokal.' };
     const project = this.registry.project(task.payload.projectId);
     if (!project?.analysis?.enabled || (!task.payload.prompt && !structured)) return { code: 'POLICY_DENIED' };
     const abort = new AbortController(); this.active = { id: task.id,actor: task.actorId,abort };

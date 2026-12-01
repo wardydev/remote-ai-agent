@@ -1,23 +1,24 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { proposalSchema } from './workflows.js';
+import { proposalSchema,scriptRequestSchema,scriptProposalSchema,scriptRunResultSchema } from './workflows.js';
 import { z } from 'zod';
 
 export const resourceId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
 export const taskStatusSchema = z.enum(['awaiting_approval', 'queued', 'dispatched', 'accepted', 'running', 'completed', 'failed', 'cancelled', 'expired', 'unknown']);
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export const terminalStatuses: TaskStatus[] = ['completed', 'failed', 'cancelled', 'expired'];
-export const taskActionSchema = z.enum(['start', 'stop', 'restart', 'status', 'logs', 'analyze', 'plan', 'code', 'verify', 'service-test', 'discard']);
+export const taskActionSchema = z.enum(['start', 'stop', 'restart', 'status', 'logs', 'analyze', 'plan', 'code', 'verify', 'service-test', 'discard', 'script-plan', 'script-run']);
 export const taskPayloadSchema = z.object({
   action: taskActionSchema, projectId: resourceId, scriptId: resourceId,
   configRevision: z.string().regex(/^[a-f0-9]{64}$/), lines: z.number().int().min(1).max(100).default(50),
   plan: z.array(resourceId).min(1).max(16).optional(),
   prompt: z.string().min(1).max(2000).optional(),
+  scriptRequest:scriptRequestSchema.optional(), scriptProposal:scriptProposalSchema.optional(),
   approvedPlan:proposalSchema.optional(), testDescription:z.string().max(3600).optional(),
   proposalId: z.string().uuid().optional(), proposalHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   testId: resourceId.optional(), credentialId: resourceId.optional(), credentialVersion:z.string().uuid().optional(),
   inputSource: z.literal('voice').optional(),
   voiceMessageId: z.string().uuid().optional(),
-}).strict().refine(value => !!value.voiceMessageId === (value.inputSource === 'voice'), 'Voice source and message ID must be paired').refine(value => !['code','verify','discard'].includes(value.action) || !!(value.proposalId && value.proposalHash && value.approvedPlan && value.approvedPlan.id===value.proposalId && value.approvedPlan.hash===value.proposalHash), 'Approved proposal reference required').refine(value => value.action!=='service-test' || !!value.testId, 'Registered test required').refine(value => !!value.credentialId===!!value.credentialVersion, 'Credential version required');
+}).strict().refine(value => !!value.voiceMessageId === (value.inputSource === 'voice'), 'Voice source and message ID must be paired').refine(value => !['code','verify','discard'].includes(value.action) || !!(value.proposalId && value.proposalHash && value.approvedPlan && value.approvedPlan.id===value.proposalId && value.approvedPlan.hash===value.proposalHash), 'Approved proposal reference required').refine(value => value.action!=='service-test' || !!value.testId, 'Registered test required').refine(value=>value.action!=='script-plan'||!!value.scriptRequest,'Script request required').refine(value=>value.action!=='script-run'||!!value.scriptProposal?.ready,'Execution proposal required').refine(value => !!value.credentialId===!!value.credentialVersion, 'Credential version required');
 export type TaskPayload = z.infer<typeof taskPayloadSchema>;
 export const approvalProofSchema = z.object({
   id: z.string().uuid(), expiresAt: z.string().datetime(), signature: z.string().regex(/^[a-f0-9]{64}$/),
@@ -29,7 +30,8 @@ export const scriptTaskSchema = z.object({
 export type ScriptTask = z.infer<typeof scriptTaskSchema>;
 export const taskResultSchema = z.object({
   code: z.enum(['STARTED', 'ALREADY_RUNNING', 'STOPPED', 'NOT_RUNNING', 'EXITED', 'SCRIPT_FAILED', 'POLICY_DENIED', 'CONFIG_CHANGED', 'EXPIRED', 'PROCESS_UNKNOWN', 'EXECUTION_FAILED', 'LOGS', 'STATUS', 'BUSY', 'START_UNCERTAIN',
-    'PORT_IN_USE','API_NOT_READY','DEPENDENCY_NOT_READY','TAKEOVER_REQUIRED','ANALYSIS_PROGRESS','ANALYSIS_COMPLETED','ANALYSIS_FAILED','ANALYSIS_TIMEOUT','ANALYSIS_INTERRUPTED','ANALYSIS_CANCELLED','CANCEL_REQUESTED','PLAN_READY','CODE_READY','VERIFY_COMPLETED','SERVICE_TEST_COMPLETED','WORKFLOW_FAILED','WORKTREE_DISCARDED']),
+    'PORT_IN_USE','API_NOT_READY','DEPENDENCY_NOT_READY','TAKEOVER_REQUIRED','ANALYSIS_PROGRESS','ANALYSIS_COMPLETED','ANALYSIS_FAILED','ANALYSIS_TIMEOUT','ANALYSIS_INTERRUPTED','ANALYSIS_CANCELLED','CANCEL_REQUESTED','PLAN_READY','CODE_READY','VERIFY_COMPLETED','SERVICE_TEST_COMPLETED','WORKFLOW_FAILED','WORKTREE_DISCARDED','SCRIPT_INFO','SCRIPT_PLAN_READY','SCRIPT_RUN_COMPLETED','SCRIPT_RUN_FAILED','SCRIPT_RUN_CANCELLED','SCRIPT_RUN_PROGRESS']),
+  scriptProposal:scriptProposalSchema.optional(),scriptRuns:z.array(scriptRunResultSchema).max(20).optional(),
   testPassed:z.boolean().optional(), proposal: proposalSchema.optional(), artifactId:z.string().uuid().optional(),
   text: z.string().max(4096).optional(), pid: z.number().int().positive().optional(),
   exitCode: z.number().int().nullable().optional(), processStatus: z.enum(['running', 'stopped', 'unknown']).optional(),
@@ -56,15 +58,16 @@ export const registrySnapshotSchema = z.object({
   }).strict()).max(8),
 }).strict();
 export type RegistrySnapshot = z.infer<typeof registrySnapshotSchema>;
-export function mutating(action: TaskPayload['action']): boolean { return ['start', 'stop', 'restart', 'code', 'verify', 'service-test', 'discard'].includes(action); }
+export function mutating(action: TaskPayload['action']): boolean { return ['start', 'stop', 'restart', 'code', 'verify', 'service-test', 'discard', 'script-run'].includes(action); }
 // Owner-approved policy: registered script control executes without confirmation.
 // Keep the legacy approval helpers for existing history and signed old tasks.
-export function needsApproval(action: TaskPayload['action']): boolean { return ['code','verify','service-test','discard'].includes(action); }
+export function needsApproval(action: TaskPayload['action']): boolean { return ['code','verify','service-test','discard','script-run'].includes(action); }
 export function payloadHash(payload: TaskPayload): string {
   const values: unknown[] = [payload.action, payload.projectId, payload.scriptId, payload.configRevision, payload.lines];
   if (payload.plan || payload.prompt) values.push(payload.plan ?? null,payload.prompt ?? null);
   if (payload.inputSource || payload.voiceMessageId) values.push(payload.inputSource ?? null,payload.voiceMessageId ?? null);
   if (payload.proposalId || payload.testId || payload.credentialId) values.push(payload.proposalId??null,payload.proposalHash??null,payload.testId??null,payload.credentialId??null,payload.credentialVersion??null,payload.approvedPlan??null,payload.testDescription??null);
+  if(payload.scriptRequest||payload.scriptProposal)values.push(payload.scriptRequest??null,payload.scriptProposal??null);
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }
 export function stopPlan(registry: RegistrySnapshot, projectId: string, scriptId: string): string[] {

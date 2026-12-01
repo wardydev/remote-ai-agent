@@ -265,3 +265,7 @@ pnpm.cmd workflow:resolve <task-id> --confirm-outcome-reviewed
 ```
 
 Command lokal memeriksa identitas helper yang tercatat, menutup satu task workflow sebagai failed dengan audit, dan tidak mengubah status proses worker/API. Flag adalah pernyataan operator untuk gap identitas dan efek HTTP yang tidak bisa dibuktikan otomatis; ini tidak membatalkan efek yang sudah terjadi. Restart Agent untuk menyampaikan hasil outbox ke Controller. Jangan gunakan recovery worker sebagai pengganti review hasil pengujian. Jangan downgrade Controller/Agent saat workflow belum selesai atau unknown.
+
+## Pencarian script dan runner sekali jalan
+
+Codex mencari source dan menjelaskan cara pakai; Agent menjalankan Node/PHP native setelah approval, dengan ID numerik dinamis. Tidak memakai terminal Codex untuk eksekusi aplikasi. Lihat [panduan script sekali jalan](script-sekali-jalan.md) untuk command, batas, fixture pengujian dan recovery. Ledger Agent kini versi 6; update/build kedua komponen bersama, backup data, lalu restart. Tidak ada migrasi MySQL baru.

@@ -35,6 +35,18 @@ describe('plan, coding and test approval orchestration',()=>{
  it('invalidates a held parent even when an old button references its exact task id',async()=>{
   const f=fixture();f.parent.cancelRequested=true;await expect(f.tasks.prepareWorkflow('123',f.parent.id,'code')).rejects.toThrow('PLAN_UNAVAILABLE');await expect(f.tasks.approveCoding('123','demo','update',f.parent.id)).rejects.toThrow('PLAN_UNAVAILABLE');expect(f.store.create).not.toHaveBeenCalled();
  });
+ it('prepares single-use script execution only from a completed owner-bound plan',async()=>{
+  const f=fixture();f.agents.setCapabilities('rdp-01',['script.control','script.oneshot']);
+  f.parent.payload.action='script-plan';f.parent.result={code:'SCRIPT_PLAN_READY',scriptProposal:{id:randomUUID(),hash:'d'.repeat(64),entrypoint:'update.js',runtime:'node',executable:'C:/node.exe',mode:'single-id',ids:['1915'],summary:'Update login; may write DB',sourceHash:'e'.repeat(64),expiresAt:new Date(Date.now()+60000).toISOString(),ready:true}};
+  const task=await f.tasks.prepareScriptRun('123',f.parent.id);expect(task.status).toBe('awaiting_approval');expect(task.payload.scriptProposal?.ids).toEqual(['1915']);expect(f.store.approve).not.toHaveBeenCalled();expect(f.send).not.toHaveBeenCalled();
+  await expect(f.tasks.prepareScriptRun('456',f.parent.id)).rejects.toThrow('UNAUTHORIZED');f.parent.result.scriptProposal!.expiresAt=new Date(0).toISOString();await expect(f.tasks.prepareScriptRun('123',f.parent.id)).rejects.toThrow('SCRIPT_PLAN_UNAVAILABLE');
+ });
+ it('refuses ambiguous script context rather than choosing a random discussed file',async()=>{
+  const f=fixture();const plan={id:randomUUID(),hash:'d'.repeat(64),entrypoint:'first.js',runtime:'node' as const,executable:'C:/node.exe',mode:'single-id' as const,ids:[],summary:'Use one ID',sourceHash:'e'.repeat(64),expiresAt:new Date(Date.now()+60000).toISOString(),ready:false};
+  const first={...f.parent,payload:{...f.parent.payload,action:'script-plan' as const},result:{code:'SCRIPT_INFO' as const,scriptProposal:plan}};
+  const second={...first,id:randomUUID(),result:{...first.result,scriptProposal:{...plan,id:randomUUID(),entrypoint:'second.js'}}};Object.assign(f.store,{scriptGuides:vi.fn(async()=>[first,second])});
+  await expect(f.tasks.scriptGuide('123','demo')).rejects.toThrow('AMBIGUOUS_SCRIPT');expect(f.store.create).not.toHaveBeenCalled();
+ });
  it('shows registered test target/effect and binds the credential version without its value',async()=>{
   const f=fixture();const version=randomUUID();const task=await f.tasks.serviceTest('123','demo','service-a','test-cookie',version,'update-1');expect(task.status).toBe('awaiting_approval');expect(task.payload.testDescription).toContain('Dapat mengubah status database');expect(task.payload.testDescription).toContain('http://127.0.0.1:4567/check-a');expect(task.payload.credentialVersion).toBe(version);expect(task.payload).not.toHaveProperty('cookie');
  });

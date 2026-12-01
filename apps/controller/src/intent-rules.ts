@@ -135,7 +135,7 @@ export function guardClarification(request: string,answer: string,proposal: Oper
 }
 export function statusQuestion(text: string,scripts: NamedScript[] = []): { action: 'status'; target?: Target; ambiguous?:true } | undefined {
   if (!/\b(status|jalan|berjalan|running|aktif|hidup|mati|nyala)\b/i.test(text)) return undefined;
-  if (/\b(analisis|analisa|periksa\s+kode|source|log|kenapa|mengapa|perbaiki|timeout|error|kendala|masalah)\b/i.test(text)) return undefined;
+  if (/\b(cara|pola|pattern|patter|pengecekan|kode|fungsi|file|router?|analisis|analisa|periksa\s+kode|source|log|kenapa|mengapa|perbaiki|timeout|error|kendala|masalah)\b/i.test(text)) return undefined;
   if (/\b(nyalakan|jalankan|hidupkan|matikan|hentikan|restart|start|stop|hapus|deploy)\b/i.test(text)) return undefined;
   if (!/\?|\b(apakah|cek|lihat|status|saat ini|sekarang|sedang)\b/i.test(text)) return undefined;
   return { action: 'status',target: mentionedTarget(text,scripts),...(matchScriptLabels(text,scripts).length>1?{ambiguous:true as const}:{}) };

@@ -1,0 +1,8 @@
+import{describe,expect,it}from'vitest';import{scriptPrompt}from'../apps/controller/src/script-prompts.js';
+describe('script discussion and explicit numeric execution requests',()=>{
+ it.each(['Cari update-canva-login.js dan jelaskan cara kerjanya. Jangan jalankan dulu.','gimana cara menjalankan update-canva-login.js untuk ID 1915?','jangan jalankan update-canva-login.js untuk ID 1915'])('keeps explanation, questions and negation read-only: %s',text=>{expect(scriptPrompt(text)).toMatchObject({prepare:false,ids:[]});});
+ it('preserves requested IDs exactly and separates them from filenames',()=>{expect(scriptPrompt('Jalankan update-canva-login.js untuk ID 1 2 3 4 5')).toEqual({entrypoint:'update-canva-login.js',prepare:true,ids:['1','2','3','4','5']});expect(scriptPrompt('coba cari script update-canva-login.j dan jalankan prosesnya dengan id ini 1 2')).toMatchObject({entrypoint:'update-canva-login.j',prepare:true,ids:['1','2']});});
+ it('allows a follow-up without a filename but requires a durable guide later',()=>{expect(scriptPrompt('jalankan untuk ID 1 2 3')).toEqual({prepare:true,ids:['1','2','3']});});
+ it.each(['Jalankan update.js untuk ID 1; whoami','Jalankan update.js untuk ID $(whoami)','Jalankan update.js untuk ID 1 --all','Jalankan update.js untuk ID 1 1'])('rejects shell text, flags and duplicate IDs: %s',text=>{expect(()=>scriptPrompt(text)).toThrow();});
+ it('does not turn generic code repair or unrelated process controls into execution plans',()=>{expect(scriptPrompt('perbaiki script app.js')).toBeUndefined();expect(scriptPrompt('nyalakan API project')).toBeUndefined();expect(()=>scriptPrompt('jangan jalankan update.js','prepare')).toThrow('EXECUTION_NOT_EXPLICIT');});
+});
