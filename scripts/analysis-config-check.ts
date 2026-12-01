@@ -20,7 +20,7 @@ try {
     model: settings.CODEX_ANALYSIS_MODEL ?? 'packaged default (user config ignored)',
     windowsSandbox: process.platform === 'win32' ? settings.CODEX_WINDOWS_SANDBOX : 'not applicable',
     check: 'parser-only, isolated CODEX_HOME; credential store and runtime access not tested' }, null, 2));
-  const args = analysisArguments(); const config: string[] = [];
+  const args = analysisArguments(undefined, process.env, process.platform, { workspace: temporary }); const config: string[] = [];
   for (let i=0;i<args.length;i++) if (args[i] === '-c') config.push('-c',args[++i]!);
   // This command validates configuration only: no model turn, no paid request,
   // no auth refresh, and no modifications to the operator's Codex home/config.

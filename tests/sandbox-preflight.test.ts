@@ -13,7 +13,7 @@ function fixture(status = 'ready') {
   const methods: string[] = [];
   const rpc: SandboxRuntimeRpc = { start: vi.fn(async () => {}), close: vi.fn(async () => {}), inspect: vi.fn(async method => {
     methods.push(method);
-    if (method === 'config/read') return { config: { approval_policy: 'never', default_permissions: 'remote-analysis', windows: { sandbox: 'elevated' }, secret: 'do-not-publish' } };
+    if (method === 'config/read') return { config: { approval_policy: 'never', default_permissions: 'remote-analysis', windows: { sandbox: 'elevated' }, permissions: { 'remote-analysis': { filesystem: { ':root': 'read' } } }, secret: 'do-not-publish' } };
     if (method === 'configRequirements/read') return { requirements: null };
     return { status };
   }) };
@@ -33,11 +33,22 @@ describe('sandbox preflight without model, auth mutations or production processe
   it('checks RPC, then Node startup, then a file canary using the same restrictive profile', async () => {
     const f = fixture(); const result = await runSandboxPreflight(f.options);
     expect(result.passed).toBe(true);
+    expect(result.steps[0]).toMatchObject({filesystemMode:'read-only-with-explicit-denies'});
     expect(result.steps.map(step => step.stage)).toEqual(['RPC_PREFLIGHT','NODE_STARTUP','BOUNDARY_CHECKS']);
     expect(f.methods).toEqual(['config/read','configRequirements/read','windowsSandbox/readiness']);
     expect(f.execute.mock.calls.map(call => call[1].at(-1))).toEqual(['--version','canary.cjs']);
     expect(JSON.stringify(result)).not.toContain('do-not-publish'); expect(f.rpc.close).toHaveBeenCalledOnce();
+    expect(existsSync(f.options.createRpc.mock.calls[0]![0])).toBe(false);
     expect(readdirSync(path.join(f.directory, 'analysis')).some(name => name.startsWith('sandbox-check-'))).toBe(false);
+  });
+  it('rejects the confirmed elevated/root-deny incompatibility before launching Node', async () => {
+    const f = fixture();
+    f.rpc.inspect = vi.fn(async method => method === 'config/read'
+      ? {config:{windows:{sandbox:'elevated'},permissions:{'remote-analysis':{filesystem:{':root':'deny'}}}}}
+      : method === 'configRequirements/read' ? {requirements:null} : {status:'ready'});
+    const result = await runSandboxPreflight(f.options);
+    expect(result.passed).toBe(false); expect(f.execute).not.toHaveBeenCalled();
+    expect(result.steps[0]).toMatchObject({reason:'SANDBOX_UNSUPPORTED',filesystemMode:'restricted-read'});
   });
   it('stops before any command when readiness requires setup updates', async () => {
     const f = fixture('updateRequired'); const result = await runSandboxPreflight(f.options);

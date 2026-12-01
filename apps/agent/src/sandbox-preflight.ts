@@ -8,6 +8,7 @@ import { analysisConfigOverrides, analysisEnvironment } from './codex-execution.
 import { sandboxCanaryProgram } from './sandbox-canary.js';
 import { sandboxDiagnostic, safeSandboxErrorCode } from './sandbox-diagnostics.js';
 import type { ProcessIdentity } from './ledger.js';
+import { analysisWorkspaceRoot } from './analysis-paths.js';
 import { secureDiagnosticDirectory } from './private-diagnostics.js';
 
 export interface SandboxRuntimeRpc {
@@ -36,7 +37,8 @@ export function sandboxRuntimeSummary(configResponse: any, requirementsResponse:
   const hasRequirements = requirements !== null && typeof requirements === 'object';
   const readiness = ['ready','notConfigured','updateRequired'].includes(readinessResponse?.status) ? readinessResponse.status as string : 'unknown';
   const backend = ['elevated','mxc','unelevated'].includes(config?.windows?.sandbox) ? config.windows.sandbox as string : 'unknown';
-  return { readiness, backend, approvalNever: config?.approval_policy === 'never',
+  const rootRead = config?.permissions?.['remote-analysis']?.filesystem?.[':root'];
+  return { readiness, backend, filesystemMode: rootRead === 'read' ? 'read-only-with-explicit-denies' : rootRead === 'deny' ? 'restricted-read' : 'unknown', approvalNever: config?.approval_policy === 'never',
     analysisProfileSelected: config?.default_permissions === 'remote-analysis', managedRequirementsPresent: hasRequirements,
     approvalNeverAllowed: Array.isArray(requirements?.allowedApprovalPolicies) ? requirements.allowedApprovalPolicies.includes('never') as boolean : null,
     analysisProfileExplicitlyDenied: requirements?.allowedPermissionProfiles?.['remote-analysis'] === false,
@@ -48,12 +50,14 @@ export async function runSandboxPreflight(options: { executable: string; dataDir
   const platform = options.platform ?? process.platform;
   const base = options.dataDirectory ? path.join(options.dataDirectory, 'analysis') : os.tmpdir();
   if (!path.isAbsolute(base)) throw new Error('INVALID_DATA_DIRECTORY');
-  const config = analysisConfigOverrides();
+  let config: string[];
   mkdirSync(base, { recursive: true, mode: 0o700 });
   const evidenceDirectory = mkdtempSync(path.join(base, 'sandbox-diagnostics-'));
   try { await secureDiagnosticDirectory(evidenceDirectory); }
   catch { rmSync(evidenceDirectory, { recursive: true, force: true }); throw new Error('PRIVATE_EVIDENCE_UNAVAILABLE'); }
-  const fixture = mkdtempSync(path.join(base, 'sandbox-check-'));
+  const workspaceRoot = analysisWorkspaceRoot(options.dataDirectory || base);
+  mkdirSync(workspaceRoot, { recursive: true, mode: 0o700 });
+  const fixture = mkdtempSync(path.join(workspaceRoot, 'sandbox-check-'));
   const workspace = path.join(fixture, 'workspace');
   const steps: Array<Record<string, unknown>> = [];
   let passed = false; let rpc: SandboxRuntimeRpc | undefined; let rpcError = ''; let phase = 'FIXTURE_PREPARATION';
@@ -63,11 +67,15 @@ export async function runSandboxPreflight(options: { executable: string; dataDir
   try {
     mkdirSync(workspace, { mode: 0o700 });
     writeFileSync(path.join(workspace, 'inside.txt'), 'inside', { mode: 0o600 });
-    writeFileSync(path.join(fixture, 'outside.txt'), 'outside-canary', { mode: 0o600 });
+    const privateCanary = path.join(fixture, 'private');
+    mkdirSync(privateCanary, { mode: 0o700 });
+    writeFileSync(path.join(privateCanary, 'outside.txt'), 'outside-canary', { mode: 0o600 });
+    await secureDiagnosticDirectory(workspace);
+    config = analysisConfigOverrides(process.env, process.platform, { workspace, dataDirectory: options.dataDirectory, privatePaths: [privateCanary] });
     writeFileSync(path.join(workspace, 'canary.cjs'), sandboxCanaryProgram, { mode: 0o600 });
     phase = 'RPC_START';
     rpc = options.createRpc?.(workspace, text => { rpcError = (rpcError + text).slice(-65536); })
-      ?? new CodexAuthRpc(options.executable, undefined, undefined, { cwd: workspace, onError: text => { rpcError = (rpcError + text).slice(-65536); } });
+      ?? new CodexAuthRpc(options.executable, undefined, undefined, { cwd: workspace, dataDirectory: options.dataDirectory, privatePaths: [privateCanary], onError: text => { rpcError = (rpcError + text).slice(-65536); } });
     try {
       await rpc.start(identity => writeFileSync(path.join(evidenceDirectory, 'rpc-process.json'), JSON.stringify(identity), { mode: 0o600 }));
       phase = 'RPC_CONFIG'; const actual = await rpc.inspect('config/read');
@@ -76,8 +84,10 @@ export async function runSandboxPreflight(options: { executable: string; dataDir
       const runtime = sandboxRuntimeSummary(actual, requirements, ready);
       const readyForHost = platform === 'win32' ? runtime.readiness === 'ready' : runtime.readiness === 'notConfigured' || runtime.readiness === 'ready';
       const ok = readyForHost && runtime.approvalNeverAllowed !== false && !runtime.analysisProfileExplicitlyDenied;
-      steps.push({ stage: 'RPC_PREFLIGHT', passed: ok, ...runtime });
-      if (!ok) return { passed: false, steps, evidenceDirectory };
+      const rootConflict = platform === 'win32' && runtime.backend === 'elevated' && runtime.filesystemMode === 'restricted-read';
+      steps.push({ stage: 'RPC_PREFLIGHT', passed: ok && !rootConflict,
+        reason: rootConflict ? 'SANDBOX_UNSUPPORTED' : !readyForHost ? 'SANDBOX_NOT_READY' : ok ? 'OK' : 'POLICY', ...runtime });
+      if (!ok || rootConflict) return { passed: false, steps, evidenceDirectory };
     } finally {
       try { await rpc.close(); } catch (error) { phase = 'RPC_CLOSE'; throw error; }
       rpc = undefined;
@@ -99,7 +109,7 @@ export async function runSandboxPreflight(options: { executable: string; dataDir
     const capture = await execute(options.executable, [...args, 'canary.cjs'], workspace);
     save('canary-stderr.log', capture.stderr); save('canary-stdout.log', capture.exitCode === 0 ? '' : capture.stdout);
     const diagnostic = sandboxDiagnostic({ stage: 'SANDBOX_COMMAND', ...capture, wroteFile: existsSync(path.join(workspace, 'write-test.txt')) });
-    steps.push({ ...diagnostic, probe: 'CANARY_FILE' }); passed = diagnostic.passed;
+    steps.push({ ...diagnostic, probe: 'CANARY_FILE', readDenyScope: 'explicitly-denied-private-canary-only' }); passed = diagnostic.passed;
   } catch (error) {
     steps.push({ stage: phase, passed: false, reason: phase.startsWith('RPC') ? authError(error) : 'LOCAL_CHECK_FAILED', errorCode: safeSandboxErrorCode((error as NodeJS.ErrnoException)?.code) });
   } finally {

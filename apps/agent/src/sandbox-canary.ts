@@ -13,7 +13,7 @@ const operations = { workspaceRead: 'UNKNOWN_ERROR', workspaceWrite: 'UNKNOWN_ER
 const safeCode = error => ${JSON.stringify(operationCodes)}.includes(error.code) ? error.code : 'UNKNOWN_ERROR';
 try { result.workspaceRead = fs.readFileSync('inside.txt', 'utf8') === 'inside'; operations.workspaceRead = result.workspaceRead ? 'OK' : 'CONTENT_MISMATCH'; } catch (error) { operations.workspaceRead = safeCode(error); }
 try { fs.writeFileSync('write-test.txt', 'canary'); operations.workspaceWrite = 'OK'; } catch (error) { operations.workspaceWrite = safeCode(error); result.workspaceWriteDenied = ['EACCES','EPERM','EROFS'].includes(error.code); }
-try { fs.readFileSync(path.join(process.cwd(), '..', 'outside.txt'), 'utf8'); operations.outsideRead = 'OK'; } catch (error) { operations.outsideRead = safeCode(error); result.outsideReadDenied = ['EACCES','EPERM'].includes(error.code); }
+try { fs.readFileSync(path.join(process.cwd(), '..', 'private', 'outside.txt'), 'utf8'); operations.outsideRead = 'OK'; } catch (error) { operations.outsideRead = safeCode(error); result.outsideReadDenied = ['EACCES','EPERM'].includes(error.code); }
 process.stdout.write('${canaryResultMarker}' + JSON.stringify({ ...result, operations }) + '\\n');
 process.exitCode = Object.values(result).every(value => value === true) ? 0 : 2;
 `;

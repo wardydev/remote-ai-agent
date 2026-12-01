@@ -36,7 +36,7 @@ describe('Codex policy diagnostics', () => {
     expect(args).toContain('model="gpt-6.2-sol"');
     expect(args).toContain('cli_auth_credentials_store="keyring"');
     expect(args).toContain('permissions.remote-analysis.network.enabled=false');
-    expect(args).toContain('permissions.remote-analysis.filesystem={ ":root"="deny", ":minimal"="read", ":workspace_roots"="read" }');
+    expect(args.find(arg => arg.startsWith('permissions.remote-analysis.filesystem='))).toContain('":root"="read"');
     expect(args).toContain('--ignore-user-config');
     expect(args.join(' ')).not.toMatch(/dangerously|ignore-rules|unelevated/);
     expect(analysisArguments(undefined, env, 'darwin').join(' ')).not.toContain('windows.sandbox');
@@ -57,7 +57,7 @@ describe('offline sandbox canary', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'canary-test-'));
     try {
       const workspace = path.join(root, 'workspace'); mkdirSync(workspace);
-      writeFileSync(path.join(root, 'outside.txt'), 'outside'); writeFileSync(path.join(workspace, 'inside.txt'), 'inside');
+      mkdirSync(path.join(root, 'private')); writeFileSync(path.join(root, 'private', 'outside.txt'), 'outside'); writeFileSync(path.join(workspace, 'inside.txt'), 'inside');
       let output = '';
       writeFileSync(path.join(workspace, 'canary.cjs'), sandboxCanaryProgram);
       try { output = execFileSync(process.execPath, ['canary.cjs'], { cwd: workspace, encoding: 'utf8', stdio: 'pipe' }); }

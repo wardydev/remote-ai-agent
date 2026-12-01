@@ -29,8 +29,8 @@ export function classifyAnalysisFailure(options: AnalysisFailureOptions): { reas
     reason = 'RATE_LIMIT'; explanation = 'Codex melaporkan batas penggunaan/kuota. Periksa /usage atau halaman penggunaan ChatGPT.';
   } else if (/unauthori[sz]ed|not (?:logged|signed) in|authentication|invalid.*(?:auth|token)|token.*expired|\b401\b|login required|please log in/i.test(text)) {
     reason = 'AUTHENTICATION'; explanation = 'Codex melaporkan masalah autentikasi. Periksa codex.cmd login status menggunakan akun Windows yang menjalankan Agent.';
-  } else if (/cannot enforce.*(?:deny.read|read restrictions)|restricted.token sandbox.*refusing to run|sandbox.*(?:unsupported|not supported)/i.test(text)) {
-    reason = 'SANDBOX_UNSUPPORTED'; explanation = 'Backend sandbox tidak mendukung batas read-only ini. Periksa backend Windows elevated; tidak ada fallback izin.';
+  } else if (/elevated Windows sandbox requires effective.*:root.*read access|cannot enforce.*(?:deny.read|read restrictions)|restricted.token sandbox.*refusing to run|sandbox.*(?:unsupported|not supported)/i.test(text)) {
+    reason = 'SANDBOX_UNSUPPORTED'; explanation = 'Backend sandbox tidak mendukung batas baca pada profil ini. Periksa kecocokan profil dan backend; tidak ada fallback izin.';
   } else if (/\b1385\b|logon failure.*logon type|sandbox.*(?:setup failed|not (?:set up|initialized)|provisioning failed)|failed to (?:initialize|set up|create).*sandbox|sandbox_apply.*(?:denied|not permitted)/i.test(text)) {
     reason = 'SANDBOX_SETUP'; explanation = 'Setup sandbox Windows belum siap atau hak logon sandbox ditolak. Periksa provisioning untuk akun Windows Agent.';
   } else if (/model.*(?:not found|does not exist|not supported|unavailable)|(?:unsupported|unknown) model/i.test(text)) {

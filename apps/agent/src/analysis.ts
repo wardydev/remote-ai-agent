@@ -11,6 +11,8 @@ import { descendants, NativeProcessInspector, sameProcess, type ProcessInspector
 import { resolveCodexExecutable } from './codex-usage.js';
 import { analysisFailure } from './analysis-diagnostics.js';
 
+import { analysisWorkspaceRoot } from './analysis-paths.js';
+import { secureDiagnosticDirectory } from './private-diagnostics.js';
 import { analysisArguments, analysisEnvironment } from './codex-execution.js';
 export { analysisArguments, analysisEnvironment } from './codex-execution.js';
 
@@ -40,7 +42,8 @@ export class CodexAnalysis {
     directory: string,private readonly secrets: string[],private readonly executable?: string,
     private readonly inspector: ProcessInspector = new NativeProcessInspector(),private readonly launch: typeof spawn = spawn,
     private readonly authContext?:()=>{generation:string;credentialStore?:'file'|'auto'|'keyring'}|undefined) {
-    this.root = path.join(directory,'analysis'); mkdirSync(this.root,{ recursive: true,mode: 0o700 });
+    this.dataDirectory = directory;
+    this.root = process.platform === 'win32' ? analysisWorkspaceRoot(directory) : path.join(directory,'analysis'); mkdirSync(this.root,{ recursive: true,mode: 0o700 });
   }
   cancel(id: string,actor: string): void {
     const task = this.ledger.get(id);
@@ -71,9 +74,12 @@ export class CodexAnalysis {
     })();
     try { await this.recovering; } finally { this.recovering = undefined; }
   }
+  private readonly dataDirectory: string;
   private removeSnapshot(directory: string): void {
-    const relative = path.relative(this.root,directory);
-    if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) rmSync(directory,{ recursive: true,force: true });
+    for (const root of [this.root, path.join(this.dataDirectory, 'analysis')]) {
+      const relative = path.relative(root,directory);
+      if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) { rmSync(directory,{ recursive: true,force: true }); return; }
+    }
   }
   async run(task: ScriptTask): Promise<TaskResult> {
     await this.recover();
@@ -101,6 +107,7 @@ export class CodexAnalysis {
         progress: this.logs.progress(key,this.registry.get(project.id,task.payload.scriptId)!.quietAfterSeconds),
         logs: this.logs.tail(key,50),files: evidence.files });
       directory = mkdtempSync(path.join(this.root,'turn-'));
+      await secureDiagnosticDirectory(directory);
       writeFileSync(path.join(directory,'evidence.json'),input,{ mode: 0o600 });
       this.ledger.emit(task.id,'running',{ code: 'ANALYSIS_PROGRESS',text: 'Evidence disanitasi. Codex sedang melakukan investigasi read-only.' });
       const result = await this.invoke(task,directory,input,Math.min(project.analysis.timeoutMs,Math.max(1,Date.parse(task.expiresAt)-Date.now())),abort.signal);
@@ -123,7 +130,7 @@ export class CodexAnalysis {
     } catch { return analysisFailure({ exitCode: null,diagnostics: '',spawnError: 'ENOENT' }); }
     this.ledger.analysisJob(task.id,{ identity: null,directory });
     let child: ChildProcessWithoutNullStreams;
-    try { child = this.launch(executable,analysisArguments(this.authContext?.()?.credentialStore),{ cwd: directory,shell: false,windowsHide: true,detached: true,env: analysisEnvironment(),stdio: ['pipe','pipe','pipe'] }) as ChildProcessWithoutNullStreams; }
+    try { child = this.launch(executable,analysisArguments(this.authContext?.()?.credentialStore, process.env, process.platform, { workspace: directory, dataDirectory: this.dataDirectory, privatePaths: this.registry.snapshot.projects.map(value => this.registry.project(value.id)!.path) }),{ cwd: directory,shell: false,windowsHide: true,detached: true,env: analysisEnvironment(),stdio: ['pipe','pipe','pipe'] }) as ChildProcessWithoutNullStreams; }
     catch (error) { this.ledger.clearAnalysisJob(task.id); return analysisFailure({ exitCode: null,diagnostics: '',spawnError: (error as NodeJS.ErrnoException).code ?? 'UNKNOWN' }); }
     let identity: ProcessIdentity | undefined; let report = ''; let buffer = ''; let bytes = 0; let closed = false; let spawnError: string | undefined;
     let diagnostics = ''; let eventDiagnostics = ''; let failedTurn = false; let terminationSignal: string | undefined;

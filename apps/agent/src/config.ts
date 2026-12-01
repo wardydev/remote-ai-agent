@@ -18,6 +18,7 @@ export const agentConfigSchema = z.object({
   SCRIPT_REGISTRY_FILE: z.string().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 }).superRefine((value, ctx) => {
+  if (value.CODEX_ANALYSIS_WORKSPACE_DIR && !path.isAbsolute(value.CODEX_ANALYSIS_WORKSPACE_DIR)) ctx.addIssue({code:'custom',path:['CODEX_ANALYSIS_WORKSPACE_DIR'],message:'Absolute workspace directory required'});
   if(value.CODEX_AUTH_ENABLED==='true'&&value.SCRIPT_CONTROL_ENABLED!=='true')ctx.addIssue({code:'custom',path:['CODEX_AUTH_ENABLED'],message:'Script runtime and persistent Agent data are required'});
   if (value.SCRIPT_CONTROL_ENABLED === 'true') for (const key of ['AGENT_DATA_DIR','SCRIPT_REGISTRY_FILE'] as const) {
     if (!value[key] || !path.isAbsolute(value[key])) ctx.addIssue({ code: 'custom', path: [key], message: 'Explicit absolute persistent data path and registry required' });

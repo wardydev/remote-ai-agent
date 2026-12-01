@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { CodexAuthProgress } from '@remote/protocol';
+import { secureDiagnosticDirectory } from './private-diagnostics.js';
 import { analysisArguments,analysisEnvironment } from './codex-execution.js';
 import { resolveCodexExecutable } from './codex-usage.js';
 import { AuthRpcError } from './codex-auth-rpc.js';
@@ -17,8 +18,9 @@ export async function probeCodexModel(options:{executable?:string;credentialStor
   if(event.type==='turn.failed')failed=true;
   if(event.type==='error'||event.type==='turn.failed'){const message=event.message??event.error?.message; if(typeof message==='string')eventDiagnostics=(eventDiagnostics+message+'\n').slice(-8192);}}catch{}};
  try{
+  await secureDiagnosticDirectory(directory);
   const executable=resolveCodexExecutable(options.executable);
-  child=launch(executable,analysisArguments(options.credentialStore),{shell:false,windowsHide:true,detached:true,cwd:directory,env:analysisEnvironment(),stdio:['pipe','pipe','pipe']}) as ChildProcessWithoutNullStreams;
+  child=launch(executable,analysisArguments(options.credentialStore, process.env, process.platform, { workspace: directory }),{shell:false,windowsHide:true,detached:true,cwd:directory,env:analysisEnvironment(),stdio:['pipe','pipe','pipe']}) as ChildProcessWithoutNullStreams;
   child.on('error',()=>{failed=true;});child.on('close',code=>{closed=true;exit=code;});child.stdin.on('error',()=>{failed=true;});
   child.stdout.on('data',(chunk:Buffer)=>{bytes+=chunk.length;if(bytes>1_048_576){failed=true;return;}buffer+=decoder.write(chunk);let index:number;while((index=buffer.indexOf('\n'))>=0){parse(buffer.slice(0,index));buffer=buffer.slice(index+1);}});
   child.stderr.on('data',(chunk:Buffer)=>{bytes+=chunk.length;diagnostics=(diagnostics+chunk.toString('utf8')).slice(-8192);});

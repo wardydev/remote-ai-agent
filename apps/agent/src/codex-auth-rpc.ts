@@ -39,10 +39,10 @@ export class CodexAuthRpc implements AuthSession {
  private readonly logins=new Map<string,{success:boolean;error?:unknown}>();private failure?:AuthRpcError;
  private closedPromise?:Promise<void>;
  constructor(private readonly executable?:string,private readonly inspector:ProcessInspector=new NativeProcessInspector(),private readonly launch:typeof spawn=spawn,
-  private readonly diagnostic?:{cwd:string;onError:(text:string)=>void}){}
+  private readonly diagnostic?:{cwd:string;onError:(text:string)=>void;dataDirectory?:string;privatePaths?:string[]}){}
  async start(onIdentity:(identity:ProcessIdentity)=>void):Promise<void>{
   let executable:string;try{executable=resolveCodexExecutable(this.executable);}catch{throw new AuthRpcError('UNSUPPORTED');}
-  const args=['app-server','--listen','stdio://',...(this.diagnostic?['--strict-config','-c','approval_policy="never"',...analysisConfigOverrides()]:[])];
+  const args=['app-server','--listen','stdio://',...(this.diagnostic?['--strict-config','-c','approval_policy="never"',...analysisConfigOverrides(process.env, process.platform, { workspace: this.diagnostic.cwd, dataDirectory: this.diagnostic.dataDirectory, privatePaths: this.diagnostic.privatePaths })]:[])];
   this.child=this.launch(executable,args,{shell:false,windowsHide:true,detached:true,cwd:this.diagnostic?.cwd??os.homedir(),env:analysisEnvironment(),stdio:['pipe','pipe','pipe']}) as ChildProcessWithoutNullStreams;
   this.closedPromise=new Promise(resolve=>this.child!.once('close',()=>{this.closed=true;this.fail(this.failure??new AuthRpcError('RPC_FAILED'));resolve();}));
   this.child.on('error',()=>this.fail(new AuthRpcError('RPC_FAILED')));this.child.stdin.on('error',()=>this.fail(new AuthRpcError('RPC_FAILED')));
