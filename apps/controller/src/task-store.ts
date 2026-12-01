@@ -1,3 +1,4 @@
+import {MySqlConversationMemory,type ConversationMemory} from './conversation-memory.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
@@ -21,6 +22,7 @@ function record(row: RowDataPacket): TaskRecord {
     notifyMessageId: row.notify_message_id ? Number(row.notify_message_id) : undefined };
 }
 export interface TaskStore {
+  memory?:ConversationMemory;
   auth?:AuthStore;
   voice?:VoiceStore;
   heartbeat(agentId: string): Promise<void>;
@@ -53,9 +55,10 @@ export interface TaskStore {
   registryResult?(agentId: string,result: RegistryChangeResult): Promise<void>;
 }
 export class MySqlTaskStore implements TaskStore {
+  readonly memory:ConversationMemory;
   readonly auth:AuthStore;
   readonly voice:VoiceStore;
-  constructor(readonly pool: Pool) {this.auth=new MySqlCodexAuthStore(pool);this.voice=new MySqlVoiceStore(pool);}
+  constructor(readonly pool: Pool) {this.memory=new MySqlConversationMemory(pool,Object.entries(process.env).filter(([key])=>/TOKEN|PASSWORD|SECRET|API_KEY/i.test(key)).map(([,value])=>value??'').filter(Boolean));this.auth=new MySqlCodexAuthStore(pool);this.voice=new MySqlVoiceStore(pool);}
   private async transaction<T>(fn: (connection: PoolConnection) => Promise<T>): Promise<T> {
     const connection = await this.pool.getConnection();
     try { await connection.beginTransaction(); const result = await fn(connection); await connection.commit(); return result; }

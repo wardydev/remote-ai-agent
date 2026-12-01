@@ -11,6 +11,7 @@ export const taskPayloadSchema = z.object({
   action: taskActionSchema, projectId: resourceId, scriptId: resourceId,
   configRevision: z.string().regex(/^[a-f0-9]{64}$/), lines: z.number().int().min(1).max(100).default(50),
   plan: z.array(resourceId).min(1).max(16).optional(),
+  conversationContext:z.string().max(6000).optional(),
   prompt: z.string().min(1).max(2000).optional(),
   scriptRequest:scriptRequestSchema.optional(), scriptProposal:scriptProposalSchema.optional(),
   approvedPlan:proposalSchema.optional(), testDescription:z.string().max(3600).optional(),
@@ -67,6 +68,7 @@ export function payloadHash(payload: TaskPayload): string {
   if (payload.plan || payload.prompt) values.push(payload.plan ?? null,payload.prompt ?? null);
   if (payload.inputSource || payload.voiceMessageId) values.push(payload.inputSource ?? null,payload.voiceMessageId ?? null);
   if (payload.proposalId || payload.testId || payload.credentialId) values.push(payload.proposalId??null,payload.proposalHash??null,payload.testId??null,payload.credentialId??null,payload.credentialVersion??null,payload.approvedPlan??null,payload.testDescription??null);
+  if(payload.conversationContext)values.push(payload.conversationContext);
   if(payload.scriptRequest||payload.scriptProposal)values.push(payload.scriptRequest??null,payload.scriptProposal??null);
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }

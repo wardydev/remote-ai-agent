@@ -16,7 +16,7 @@ export function workflowKeyboard(task:TaskRecord):InlineKeyboard|undefined {
 export function detailKeyboard(task:TaskRecord):InlineKeyboard {const keyboard=workflowKeyboard(task);return (keyboard?keyboard.row():new InlineKeyboard()).text('Detail',`dt:${task.id}`);}
 export async function replyTask(ctx: Context,task: TaskRecord,tasks: TaskService): Promise<void> {
   const keyboard = detailKeyboard(task);
-  const message = await ctx.reply(kidsTask(task),{ reply_markup: keyboard });
+  const message = await ctx.reply(kidsTask(task)+(tasks.memoryHealthy===false?'\nDad, konteks percakapan belum tersimpan. Periksa migrasi/koneksi MySQL; jangan mengandalkan konteks lama.':''),{ reply_markup: keyboard });
   await tasks.store.notifyTarget(task.id,String(ctx.from!.id),String(ctx.chat!.id),message.message_id);
 }
 

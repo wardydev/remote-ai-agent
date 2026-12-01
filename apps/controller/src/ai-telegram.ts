@@ -60,7 +60,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
       if(closed||(generations.get(actor)??0)!==generation)return;
       const status = action==='plan'?undefined:statusQuestion(question,selected.project.scripts);
       const namedTarget = status?.target ?? mentionedTarget(question,selected.project.scripts);
-      if(!scriptId&&!namedTarget)scriptId=await selected.tasks.store.discussionTarget?.(actor,selected.tasks.agentId,selected.project.id);
+      if(!scriptId&&!namedTarget){const context=await selected.tasks.contextFor?.(actor,selected.project.id,question);let remembered:string|undefined;try{remembered=context?JSON.parse(context).topic?.scriptId:undefined;}catch{}scriptId=(selected.project.scripts.some(script=>script.id===remembered&&script.enabled!==false)?remembered:undefined)??await selected.tasks.store.discussionTarget?.(actor,selected.tasks.agentId,selected.project.id);}
       const target = scriptId && (!scriptFromReply || !namedTarget) ? selected.project.scripts.find(script => script.id === scriptId)
         : status && !status.target ? undefined : (targetScript(selected.project,namedTarget ?? 'project')??(!namedTarget&&selected.project.scripts.filter(script=>script.enabled!==false).length===1?selected.project.scripts.find(script=>script.enabled!==false):targetScript(selected.project,namedTarget ?? 'bot-login')));
       if (status) {
@@ -164,7 +164,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
     }
     const switchProject=/^(?:pindah(?:\s+ke)?|pilih|bahas)\s+(?:project|projek)\s+([A-Za-z0-9_-]{1,64})[.!]?$/i.exec(text);
     if(switchProject){try{if(!options.tasks?.store.useProject)throw new Error();await options.tasks.store.useProject(actor,options.tasks.agentId,switchProject[1]!);reset(actor);await ctx.reply(`Ok Dad, project aktif sekarang ${switchProject[1]}. Mau periksa apa?`);}catch{await ctx.reply('Dad, project belum bisa dipilih. Buka /projects.');}return;}
-    if(/^(?:kenapa|mengapa|bagaimana|gimana|jelaskan|apa (?:penyebab|perbaikan|risiko)|lanjut(?:kan)?\b)/i.test(text)){await diagnose(ctx,text,input);return;}
+    if(/^(?:kenapa|mengapa|bagaimana|gimana|jelaskan|ganti\s+(?:id|browser)|ubah\s+(?:id|browser)|apa (?:penyebab|perbaikan|risiko)|lanjut(?:kan)?\b)/i.test(text)){await diagnose(ctx,text,input);return;}
     if(await scriptDiscussion(ctx,text.replace(/^@codex\s*/i,''),input))return;
     if (/^@codex(?:\s|$)/i.test(text)) { await diagnose(ctx,text.replace(/^@codex\s*/i,''),input,/\b(perbaiki|benahi|fix)\b/i.test(text)?'plan':'analyze'); return; }
     if(/^(?:(?:tolong|coba|bantu)\s+)?(?:uji|tes|test)\b/i.test(text)){await serviceRequest(ctx,text,input,true);return;}
@@ -199,7 +199,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
         }
         const query = clarification ? `${clarification.text}\nTarget/jawaban: ${text}` : text;
         const replyScript = selected.project.scripts.find(script => script.id === source?.payload.scriptId);
-        const answer = await options.intent!.classify(text,{ projectId: selected.project.id,
+        const answer = await options.intent!.classify(text,{ conversation:await selected.tasks.contextFor?.(actor,selected.project.id,text),projectId: selected.project.id,
           scripts: selected.project.scripts.filter(script => script.enabled !== false).map(({ id,name,aliases,role }) => ({ id,name,aliases,role })),
           ...(clarification ? { clarification: { request: clarification.text,answer: text,question:clarification.question } } : {}),
           ...(replyScript ? { replyTarget: replyScript.role === 'api' ? 'project' : replyScript.role === 'bot-login' ? 'bot-login' : replyScript.id } : {}) });
@@ -215,6 +215,8 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
           const request=clarification&&!(targetAnswer(clarification.text,selected.project.scripts)&&targetAnswer(text,selected.project.scripts))?clarification.text:text;
           const question=clarificationQuestion(request,selected.project.scripts);
           pending.set(actor,{ text: redactText(request,options.secrets).slice(0,2000),attempts,projectId: selected.project.id,revision: selected.registry.configRevision,expiresAt: Date.now()+((clarification?.input??input)?120_000:60_000),input:clarification?.input??input,question });
+          await options.tasks!.store.memory?.append(actor,selected.tasks.agentId,selected.project.id,String(ctx.update.update_id)+':user','user',text,knownTarget??'api');
+          await options.tasks!.store.memory?.append(actor,selected.tasks.agentId,selected.project.id,String(ctx.update.update_id)+':clarify','assistant',question);
           await ctx.reply(question); return;
         }
         if (intent.decision === 'noop') { await ctx.reply('Tidak ada tindakan yang dijalankan.'); return; }

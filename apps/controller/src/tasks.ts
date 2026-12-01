@@ -1,3 +1,4 @@
+import {memoryContext,updateTopics} from './conversation-memory.js';
 import {kidsTask,type KidsSummarizer} from './kids.js';
 import { taskForAgent } from './task-wire.js';
 import { randomUUID } from 'node:crypto';
@@ -29,6 +30,15 @@ export class TaskService {
     private readonly secret: string, private readonly send: (id: string, message: object) => boolean,
     private readonly allowedActor?: string,
   ) {}
+  memoryHealthy=true;
+  async contextFor(actor:string,projectId:string,text:string){
+    if(!this.store.memory)return undefined;
+    try{const view=await this.store.memory.read(actor,this.agentId,projectId);const state=updateTopics(view.state,text,view.state.topics.find(topic=>topic.name===view.state.active)?.scriptId??'api');this.memoryHealthy=true;return memoryContext({...view,state});}catch{this.memoryHealthy=false;return undefined;}
+  }
+  private async rememberInput(actor:string,project:string,script:string,text:string,key:string){if(!this.store.memory)return;try{await this.store.memory.append(actor,this.agentId,project,key,'user',text,script);this.memoryHealthy=true;}catch{this.memoryHealthy=false;if(/\b(?:ganti|ubah)\b.*\b(?:id|browser)\b/i.test(text))throw new Error('MEMORY_UNAVAILABLE');}}
+  async remember(task:TaskRecord,text:string,role:'user'|'assistant'='user',key=task.id+':'+role){
+    if(!this.store.memory)return;try{await this.store.memory.append(task.actorId,task.agentId,task.payload.projectId,key,role,text,task.payload.scriptId,task.id);if(this.summarizer)await this.store.memory.compact(task.actorId,task.agentId,task.payload.projectId,this.summarizer);this.memoryHealthy=true;}catch{this.memoryHealthy=false;}
+  }
   summarizer?:KidsSummarizer;
   private readonly summaryPending=new Map<string,Promise<string>>();
   private readonly summaries=new Map<string,string>();
@@ -54,10 +64,13 @@ export class TaskService {
     if (!registry?.projects.some(project => project.id === projectId && project.scripts.some(script => script.id === scriptId && script.enabled !== false))) throw new Error('UNKNOWN_SCRIPT');
     const project = registry.projects.find(project => project.id === projectId)!;
     if (['analyze','plan'].includes(action) && (!project.analysisEnabled || !prompt?.trim())) throw new Error('ANALYSIS_DISABLED');
-    const payload = taskPayloadSchema.parse({ ...input,action,projectId,scriptId,lines,configRevision: registry.configRevision,
+    const conversationContext=['analyze','plan'].includes(action)?await this.contextFor(actorId,projectId,prompt??''):undefined;
+    const payload = taskPayloadSchema.parse({ conversationContext,...input,action,projectId,scriptId,lines,configRevision: registry.configRevision,
       ...(['stop','restart'].includes(action) ? { plan: stopPlan(registry,projectId,scriptId) } : {}),
       ...(['analyze','plan'].includes(action) ? { prompt: prompt!.trim() } : {}) });
-    return this.store.create(actorId,this.agentId,payload,`telegram:${actorId}:${input?.voiceMessageId ? "voice:"+input.voiceMessageId : updateId}`);
+    await this.rememberInput(actorId,projectId,scriptId,prompt??`${action} ${scriptId}`,`input:${input?.voiceMessageId??updateId}`);
+    const task=await this.store.create(actorId,this.agentId,payload,`telegram:${actorId}:${input?.voiceMessageId ? "voice:"+input.voiceMessageId : updateId}`);
+    return task;
   }
   capability(name:string):boolean{return !!this.agents.list().find(agent=>agent.id===this.agentId&&agent.online&&agent.capabilities?.includes(name as any));}
   async prepareWorkflow(actor:string,parentId:string,action:'code'|'verify'|'discard'|'apply'|'rollback',requestId?:string,input?:TaskInput):Promise<TaskRecord>{
@@ -79,8 +92,9 @@ export class TaskService {
     if(this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
     const registry=await this.store.scripts(this.agentId);const project=registry?.projects.find(project=>project.id===projectId);
     if(!project?.analysisEnabled||!project.scripts.some(script=>script.id===scriptId&&script.enabled!==false))throw new Error('UNKNOWN_PROJECT');
-    const payload=taskPayloadSchema.parse({...input,action:'script-plan',projectId,scriptId,configRevision:registry!.configRevision,prompt,scriptRequest:scriptRequestSchema.parse(request)});
-    return this.store.create(actor,this.agentId,payload,`script-plan:${actor}:${input?.voiceMessageId??requestId}`);
+    const payload=taskPayloadSchema.parse({conversationContext:await this.contextFor(actor,projectId,prompt),...input,action:'script-plan',projectId,scriptId,configRevision:registry!.configRevision,prompt,scriptRequest:scriptRequestSchema.parse(request)});
+    await this.rememberInput(actor,projectId,scriptId,prompt,`script-input:${input?.voiceMessageId??requestId}`);
+    const task=await this.store.create(actor,this.agentId,payload,`script-plan:${actor}:${input?.voiceMessageId??requestId}`);return task;
   }
   async scriptGuide(actor:string,projectId:string,reference?:string):Promise<TaskRecord>{
     if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');
@@ -136,7 +150,7 @@ export class TaskService {
     if(accept&&this.store.activeProject){const active=await this.store.activeProject(actor,this.agentId);const records=await this.store.list(actor);let task=records.find(value=>value.approvalId===id);if(!task&&this.store.approvalTask)task=await this.store.approvalTask(id,actor);if(!task||active!==task.payload.projectId)throw new Error('SELECT_PROJECT');}
     return this.store.approve(id,actor,accept);
   }
-  async event(value: TaskEventPayload): Promise<boolean> { return this.store.event(this.agentId,value); }
+  async event(value: TaskEventPayload): Promise<boolean> {const accepted=await this.store.event(this.agentId,value);if(accepted&&this.allowedActor&&['completed','failed','unknown'].includes(value.status)){const task=await this.store.get(value.taskId,this.allowedActor);if(task&&value.result)await this.remember(task,JSON.stringify({action:task.payload.action,status:value.status,result:value.result.code,text:value.result.text}), 'assistant',task.id+':event:'+value.sequence);}return accepted;}
   async disconnect(): Promise<void> { await this.store.recover(this.agentId,true); }
   async tick(): Promise<void> {
     if (this.busy || this.closed) return;

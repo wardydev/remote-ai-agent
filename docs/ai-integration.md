@@ -299,3 +299,29 @@ Apply memeriksa HEAD/source/diff, menyimpan backup privat di workflow ledger, la
 Setelah `CHANGE_APPLIED`, gunakan `/run project/api`, cek `/scripts project/api`/health, lalu jalankan worker sesuai dependency. Health bukan bukti fungsi browser/login/premium. Jika hasil buruk, stop proses kembali, pilih **Tinjau Pemulihan Kode** pada task apply dan approve rollback. Backup hanya dipulihkan jika file aktif masih sama dengan hasil apply; edit manual ditolak agar tidak tertimpa. Jalankan kembali target dan periksa health.
 
 Jika crash di tengah penerapan, status tetap unknown dan backup disimpan. Jangan restart/retry otomatis; perlu review lokal sebelum recovery. Rollback kode tidak membatalkan efek DB/login. Ledger SQLite kini versi 7, upgrade otomatis; backup dan update/build Controller serta Agent bersama. Tidak ada migrasi MySQL baru. Controller, MySQL dan tunnel tetap harus selalu tersedia agar Kids bisa dipakai saat laptop ditutup.
+
+## Memori percakapan MySQL (migrasi 6)
+
+Update Controller dan Agent bersama; jalankan `pnpm db:migrate` pada Mac sebelum restart Controller, kemudian build kedua mesin. Migrasi 6 menambah `raa_dialogue_state` dan `raa_dialogue_messages` tanpa menghapus data lama. Ini versi migrasi MySQL, berbeda dari versi SQLite Agent 7. Perbarui Agent karena payload read-only kini dapat membawa `conversationContext`.
+
+Scope memori: owner + Agent + project, dengan maksimum 12 topik. Setiap topik menyimpan nama, target script, ID numerik yang diminta, browser yang disebut dan waktu pembaruan. Nilai ini bukan otorisasi maupun bukti konfigurasi tersebut tersedia. Pesan terbaru maksimum 12 diambil dari database, maksimal delapan dimasukkan ke context. Payload konteks dibatasi sekitar 4 KiB; riwayat lama dapat dipangkas dari input model tanpa menghapus parameter terstruktur.
+
+Pesan/task deduplicated berdasarkan event/request. Koreksi ID/browser membatalkan approval pending dan proposal lama pada project yang sama; tugas yang sudah berdampak tidak otomatis di-rollback. Informasi sebelum pembentukan task dicatat terlebih dahulu agar koreksi tidak menunggu model. Selingan status/log/start-stop tidak mengganti topik diskusi yang ditunda. `Kids, lanjut PNGTree tadi` memilih kembali topik tersebut. `Kids, ganti ID jadi 1943` atau `Kids, ganti browser jadi test-browser-2` memperbarui parameter sebagai permintaan read-only, bukan langsung menguji service.
+
+Setelah sekurangnya 18 event baru, DeepInfra dapat merangkum hingga 40 pesan historis, menyisakan pesan terbaru sebagai teks. Ringkasan disimpan hanya jika versi state belum berubah (compare-and-swap). Permintaan kompak bersamaan digabung; kegagalan provider tidak menggugurkan hasil task. Pesan mentah tersanitasi dipertahankan 30 hari, dibersihkan secara lazy ketika ada append pada scope tersebut. Ringkasan/topik tetap tersimpan; topik lebih dari 24 jam ditandai stale dan bukan bukti keadaan saat ini. Tidak ada vector database atau native Codex resume yang diwajibkan.
+
+Konteks diberikan ke intent serta investigasi/perencanaan Codex sebagai data historis. Kontrol proses mengambil status terbaru dari Agent; approval tetap berasal dari tabel approval/proposal dan pemeriksaan lokal. Browser/ID yang ada di memori tidak otomatis menjadi argumen executable, tidak mengaktifkan endpoint baru, dan tidak melewati validasi kontrak. Ini belum merupakan adapter pengujian browser PNGTree yang menerima arbitrary browser config.
+
+Jika storage belum dimigrasi/tidak bisa diakses, Kids menampilkan pemberitahuan konteks belum tersimpan; kontrol proses yang telah valid tidak diulang atau dibatalkan hanya karena penyimpanan konteks gagal. Koreksi parameter yang tidak dapat disimpan ditolak. Jangan mengandalkan ringkasan untuk tindakan berisiko ketika muncul pemberitahuan tersebut.
+
+### Uji konteks
+
+1. Pilih bot-check melalui /projects atau /use.
+2. Kirim `Kids, periksa service login pngtree dengan ID 1942 dan browser konfig test-browser. Jelaskan dulu, jangan jalankan.` Tunggu investigasi; verifikasi ID/browser pada penjelasannya, bukan klaim pengujian sudah berjalan.
+3. Kirim `Kids, cek log bot login` atau `/logs bot-check/bot-login`. Sesudah hasil, kirim `Kids, lanjut PNGTree tadi, jelaskan yang belum diperiksa`. Harapan konteks PNGTree/1942/test-browser tetap tersedia.
+4. Kirim `Kids, ganti ID jadi 1943`, lalu `Kids, ganti browser jadi test-browser-2`. Harapan read-only dan proposal/approval lama menjadi tidak valid; tidak ada service dijalankan.
+5. Restart Controller dan tunggu Agent online; ulangi pertanyaan lanjutan. Pilih project lain dan pastikan detail PNGTree tidak ikut terbawa; kembali bot-check untuk melanjutkan.
+6. Untuk compaction, lakukan sekurangnya 18 event diskusi/hasil pada scope yang sama. Jika peringkas gagal, pesan terbaru/topik masih dapat dipakai. Jangan menafsirkan ringkasan sebagai approval.
+7. Jalankan integration test database dari terminal lokal: `RUN_MYSQL_TESTS=1 pnpm exec vitest run tests/mysql.integration.test.ts`. Test memakai Agent ID uji dan melakukan cleanup, bukan menjalankan service nyata.
+
+Migrasi dari lingkungan Codex gagal `EPERM` ke MySQL lokal. Kelulusan unit test bukan bukti migrasi atau skenario RDP sudah berhasil; catat hasil uji manual setelah migrasi.

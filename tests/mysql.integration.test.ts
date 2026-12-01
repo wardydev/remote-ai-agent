@@ -31,6 +31,8 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
       await pool.execute('DELETE FROM raa_voice_messages WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_codex_auth_operations WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_codex_auth_state WHERE agent_id=?',[agentId]);
+      await pool.execute('DELETE FROM raa_dialogue_messages WHERE agent_id=?',[agentId]);
+      await pool.execute('DELETE FROM raa_dialogue_state WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_tasks WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_registry_changes WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_scripts WHERE agent_id=?',[agentId]);
@@ -120,6 +122,15 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
     const key='script-run:'+plan.id;const request=await store.create(actor,agentId,{...payload,action:'script-run',scriptProposal},key);expect(request.status).toBe('awaiting_approval');expect((await store.create(actor,agentId,{...payload,action:'script-run',scriptProposal},key)).id).toBe(request.id);
     expect(await store.approve(request.approvalId!,'wrong-owner',true)).toBeUndefined();expect((await store.approve(request.approvalId!,actor,true))?.status).toBe('queued');expect(await store.approve(request.approvalId!,actor,true)).toBeUndefined();
     await pool.execute("UPDATE raa_tasks SET status='dispatched' WHERE id=?",[request.id]);await store.event(agentId,{taskId:request.id,eventId:randomUUID(),sequence:1,status:'completed',result:{code:'SCRIPT_RUN_COMPLETED',scriptRuns:[{args:['1915'],status:'completed',exitCode:0,output:'fixture'}]}});
+  });
+  it('retains topic parameters across store restart and invalidates old pending approval on correction',async()=>{
+    await store.memory!.append(actor,agentId,'poc','memory-first','user','service pngtree ID 1942 browser test-browser','dummy');
+    await store.memory!.append(actor,agentId,'poc','memory-interject','user','status api','api');
+    const pending=await store.create(actor,agentId,{...payload,action:'service-test',testId:'fixture'},'context-approval:'+randomUUID());
+    await new MySqlTaskStore(pool).memory!.append(actor,agentId,'poc','memory-correct','user','ganti ID jadi 1943','dummy');
+    const view=await new MySqlTaskStore(pool).memory!.read(actor,agentId,'poc');expect(view.state.active).toBe('pngtree');expect(view.state.topics[0]?.ids).toEqual(['1943']);expect(view.state.topics[0]?.browser).toBe('test-browser');expect((await store.get(pending.id,actor))?.status).toBe('cancelled');
+    expect((await store.memory!.read(actor,agentId,'other')).recent).toEqual([]);
+    await store.memory!.append(actor,agentId,'poc','memory-correct','user','ganti ID jadi 999','dummy');expect((await store.memory!.read(actor,agentId,'poc')).state.topics[0]?.ids).toEqual(['1943']);
   });
   it('reserves account operations, persists ordered results, and never replays a dispatched login',async()=>{
     const auth=store.auth;const command={id:randomUUID(),actorId:actor,action:'connect' as const,expiresAt:new Date(Date.now()+600000).toISOString()};
