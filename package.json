@@ -17,6 +17,7 @@
     "db:verify": "pnpm --filter @remote/protocol build && node --import tsx scripts/database.ts",
     "setup:worker": "node --experimental-strip-types scripts/setup-worker.ts",
     "setup:project": "node --experimental-strip-types scripts/setup-project.ts",
+    "workflow:resolve": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-workflow.ts",
     "worker:resolve": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-worker.ts",
     "worker:inspect": "pnpm --filter @remote/protocol build && node --import tsx scripts/inspect-worker.ts",
     "tasks:resolve": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-task.ts",

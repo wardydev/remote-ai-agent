@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
-import { MAX_PAYLOAD_BYTES,registrySnapshotSchema, resourceId, scriptDefinitionSchema, type RegistrySnapshot, type RegistryChange, type RegistryChangeResult } from '@remote/protocol';
+import { redactText, MAX_PAYLOAD_BYTES,registrySnapshotSchema, resourceId, scriptDefinitionSchema, type RegistrySnapshot, type RegistryChange, type RegistryChangeResult } from '@remote/protocol';
 import { z } from 'zod';
 
 const configSchema = z.object({
@@ -10,6 +10,8 @@ const configSchema = z.object({
   projects: z.array(z.object({ id: resourceId, name: z.string().min(1).max(80), path: z.string().min(1),
     takeoverConfirmed: z.boolean().default(true),
     analysis: z.object({ enabled: z.boolean(), sourceFiles: z.array(z.string().min(1).max(200)).max(20),timeoutMs: z.number().int().min(10_000).max(120_000).default(90_000) }).strict().optional(),
+    coding:z.object({enabled:z.boolean().default(false),files:z.array(z.string().min(1).max(180)).min(1).max(8),verify:z.object({executable:z.string().min(1),args:z.array(z.string().max(200)).max(16)}).strict().optional()}).strict().optional(),
+    serviceTests:z.array(z.object({id:resourceId,name:z.string().min(1).max(80),scriptId:resourceId,url:z.string().url(),method:z.enum(['GET','POST']).default('GET'),effect:z.string().min(1).max(300),expectedStatus:z.number().int().min(100).max(599).default(200),cookiePlacement:z.enum(['header','json']).default('header'),cookieField:resourceId.default('cookie'),assertions:z.array(z.object({path:z.string().max(80).regex(/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){0,4}$/),equals:z.union([z.boolean(),z.enum(['ok','success','failed','error','premium','free','active','inactive'])])}).strict()).max(4).default([]),body:z.record(z.unknown()).optional()}).strict()).max(16).default([]),
     scripts: z.array(z.object({ id: resourceId, executable: z.string().min(1), args: z.array(z.string().max(1024)).max(32),
       workingDirectory: z.string().min(1), type: z.literal('long-running'),
       role: z.enum(['api','bot-login','worker']).default('worker'), dependsOn: z.array(resourceId).max(16).default([]),
@@ -59,6 +61,16 @@ export class ScriptRegistry {
             || url.username || url.password || url.search || url.hash || Number(url.port) !== script.health.port) throw new Error('Only registered loopback /health is allowed');
         }
       }
+      if (project.coding) for (const file of project.coding.files) if (!project.analysis?.sourceFiles.includes(file)) throw new Error('Coding files must be included in analysis source allowlist');
+      if(project.coding?.verify&&redactText(JSON.stringify(project.coding.verify.args))!==JSON.stringify(project.coding.verify.args))throw new Error('Verification args must not contain credentials');
+      if (project.coding?.verify && (!allowed.includes(canonical(project.coding.verify.executable)) || /\.(cmd|bat|ps1)$/i.test(project.coding.verify.executable))) throw new Error('Verification executable is not allowed');
+      const testIds = new Set<string>();
+      for (const test of project.serviceTests) {
+        const url = new URL(test.url);
+        if (testIds.has(test.id) || !project.scripts.some(script=>script.id===test.scriptId) || url.username || url.password || url.hash || url.search || (url.protocol !== 'https:' && !(url.protocol==='http:' && ['127.0.0.1','localhost'].includes(url.hostname))) || (test.cookiePlacement==='json' && test.method!=='POST')) throw new Error('Service test policy rejected');
+        if(test.body&&Buffer.byteLength(JSON.stringify(test.body))>16384)throw new Error('Service body too large');
+        testIds.add(test.id);
+      }
       const visit = (id: string, chain: string[]): void => {
         if (chain.includes(id)) throw new Error('Dependency cycle');
         const target = project.scripts.find(script => script.id === id);
@@ -75,6 +87,8 @@ export class ScriptRegistry {
     this.snapshot = registrySnapshotSchema.parse({
       configRevision: createHash('sha256').update(JSON.stringify(config)).digest('hex'),
       projects: config.projects.map(project => ({ id: project.id, name: project.name,
+        verifyCommand:project.coding?.verify?path.basename(project.coding.verify.executable)+' '+JSON.stringify(project.coding.verify.args):undefined,
+        codingEnabled:project.coding?.enabled??false,serviceTests:project.serviceTests.map(({id,name,scriptId,method,url,effect})=>({id,name,scriptId,method,url,effect})),
         takeoverConfirmed: project.takeoverConfirmed,analysisEnabled: project.analysis?.enabled ?? false,
         runtimes: this.runtimes(),
         scripts: project.scripts.map(script => ({ id: script.id, type: script.type,role: script.role,dependsOn: script.dependsOn,

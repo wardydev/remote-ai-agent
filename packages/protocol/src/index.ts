@@ -1,3 +1,5 @@
+import { credentialRequestSchema,credentialResultSchema } from './workflows.js';
+export * from './workflows.js';
 import { z } from 'zod';
 import { registrySnapshotSchema, scriptTaskSchema, taskEventPayloadSchema } from './tasks.js';
 import { registryChangeSchema, registryChangeResultSchema, scriptTelemetrySchema } from './registry-changes.js';
@@ -64,9 +66,10 @@ const envelope = {
   timestamp: z.string().datetime(),
 };
 export const agentEventSchema = z.discriminatedUnion('type', [
+  z.object({...envelope,type:z.literal('credential.result'),payload:credentialResultSchema}).strict(),
   z.object({ ...envelope, type: z.literal('agent.register'), payload: z.object({
     agentVersion: z.literal('0.1.0'), metrics: metricsSchema,
-    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry','codex.auth'])).min(1).max(6),
+    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry','codex.auth','code.workflow','service.testing'])).min(1).max(8),
   }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('agent.heartbeat'), payload: z.object({ metrics: metricsSchema }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('codex.usage.result'), payload: z.object({
@@ -81,7 +84,7 @@ export const agentEventSchema = z.discriminatedUnion('type', [
   z.object({ ...envelope,type:z.literal('codex.auth.snapshot'),payload:z.object({state:codexAuthStateSchema,activeOperationId:z.string().uuid().optional(),notFound:z.array(z.string().uuid()).max(10)}).strict() }).strict(),
 ]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
-export const controllerEventSchema = z.discriminatedUnion('type', [z.object({
+export const controllerEventSchema = z.discriminatedUnion('type', [z.object({...envelope,type:z.literal('credential.request'),payload:credentialRequestSchema}).strict(),z.object({
   ...envelope,
   type: z.literal('agent.registered'),
   payload: z.object({ heartbeatMs: z.literal(15_000) }).strict(),

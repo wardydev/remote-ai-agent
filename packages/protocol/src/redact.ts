@@ -2,6 +2,10 @@ export function redactText(text: string, secrets: string[] = []): string {
   let output = text;
   for (const secret of secrets.filter(value => value.length >= 6).sort((a,b) => b.length-a.length)) output = output.split(secret).join('[REDACTED]');
   return output.replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+/gi,'Bearer [REDACTED]')
+    .replace(/((?:^|\n)\s*(?:cookie|set-cookie)\s*:\s*)[^\r\n]*/gi,'$1[REDACTED]')
+    .replace(/([?&](?:code|authorization_code|session|sessionid|access_token|refresh_token|id_token|cookies?)=)[^&'"\s)]+/gi,'$1[REDACTED]')
+    .replace(/(["'](?:cookies?|set-cookie|session|sessionid|access_token|refresh_token|id_token|authorization|proxy_password|proxy_username|proxyUser|proxyPass)["']\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,'$1"[REDACTED]"')
+    .replace(/\b([A-Za-z0-9.-]+:\d{1,5}):[^:\s"']+:[^\s"']+/g,'$1:[REDACTED]')
     .replace(/\b\d{6,}:[A-Za-z0-9_-]{20,}\b/g,'[REDACTED]')
     .replace(/\bsk-(?:di-|proj-)?[A-Za-z0-9_-]{10,}/g,'[REDACTED]')
     .replace(/([?&](?:api[-_]?key|token|password|authkey|appkey|cookie)=)[^&'"\s)]+/gi,'$1[REDACTED]')

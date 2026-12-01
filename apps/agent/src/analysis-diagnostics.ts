@@ -23,7 +23,7 @@ export function classifyAnalysisFailure(options: AnalysisFailureOptions): { reas
     reason = 'CONFIGURATION'; explanation = 'Codex menolak opsi CLI atau konfigurasi; periksa kompatibilitas versi dan konfigurasi sistem Windows.';
     field = /(?:unknown field|unrecognized (?:field|key)|unexpected argument|missing field|unknown variant)\s+[`'"]([A-Za-z0-9_.:-]{1,80})[`'"]/i.exec(text)?.[1];
     const knownFields = new Set(['default_permissions','permissions','filesystem','network','enabled','extends','shell_tool','multi_agent','plugins','computer_use','web_search',
-      'model','windows.sandbox','features.shell_tool','features.multi_agent','features.plugins','features.computer_use','--ask-for-approval','--ignore-user-config','--strict-config','--ephemeral','--json','--skip-git-repo-check']);
+      'model','windows.sandbox','features.shell_tool','features.multi_agent','features.plugins','features.computer_use','--ask-for-approval','--ignore-user-config','--strict-config','--ephemeral','--json','--skip-git-repo-check','--output-schema']);
     if (field && !knownFields.has(field)) field = undefined;
   } else if (/quota|rate.?limit|usage limit|insufficient_quota|\b429\b|limit reached/i.test(text)) {
     reason = 'RATE_LIMIT'; explanation = 'Codex melaporkan batas penggunaan/kuota. Periksa /usage atau halaman penggunaan ChatGPT.';

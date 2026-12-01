@@ -201,3 +201,93 @@ Command membuka SQLite dengan `readOnly: true`, tidak memakai constructor runtim
 Output memuat root PID yang tercatat dan waktu pembuatannya, kecocokan identitas sekarang, child tercatat yang masih hidup, PID listener port 4567, kecocokan konfigurasi, serta task lokal yang belum selesai. `OS_INSPECTION_FAILED`/`PORT_INSPECTION_FAILED` menunjukkan pemeriksaan tidak berhasil, bukan bahwa proses mati.
 
 Status Telegram terbaru mempertahankan alasan `PID_NOT_RECORDED`, `PID_IDENTITY_CHANGED`, `ROOT_EXITED_CHILDREN_ALIVE`, atau `ROOT_NOT_FOUND_TREE_UNVERIFIED` sesuai bukti yang ditemukan. Status PID tidak ditimpa oleh kegagalan pemeriksaan health/port yang terpisah. Tidak adanya root maupun child tercatat belum membuktikan seluruh tree sudah berhenti. Gunakan bukti ini untuk menentukan langkah pemulihan selanjutnya; `worker:resolve` tetap hanya untuk operator yang sudah memastikan semua proses terkait berhenti.
+
+## Rencana perbaikan, coding dengan approval, dan pengujian service
+
+Fitur ini opt-in. Perbarui source/build Controller dan Agent bersama-sama karena action/proposal/credential protocol baru harus dikenali kedua mesin. Tidak ada migrasi MySQL baru: task, proposal ringkas, approval dan hasil memakai JSON/audit tabel yang sudah ada. Agent menambah tabel SQLite `workflow_records` dan menaikkan schema lokal ke versi 5 otomatis pada startup; Agent lama akan menolak ledger versi baru. Backup data sebelum upgrade dan jangan downgrade tanpa rencana restore. Jangan menghapus ledger. Cookie disimpan terpisah di vault lokal Agent, tidak di MySQL.
+
+Pada `.env.agent` Windows aktifkan setelah registry ditinjau:
+
+```dotenv
+SCRIPT_CONTROL_ENABLED=true
+CODEX_AUTH_ENABLED=true
+CODING_ENABLED=true
+SERVICE_TESTING_ENABLED=true
+```
+
+Tambahkan bagian berikut pada project yang dipilih di `config/projects.local.json`, pertahankan seluruh field/project/script yang sudah ada. Ini contoh untuk `app.js`; sesuaikan dengan file dan endpoint yang benar-benar tersedia:
+
+```json
+{
+  "coding": {
+    "enabled": true,
+    "files": ["app.js"],
+    "verify": {
+      "executable": "C:/Program Files/nodejs/node.exe",
+      "args": ["--check", "app.js"]
+    }
+  },
+  "serviceTests": [
+    {
+      "id": "api-health",
+      "name": "API health",
+      "scriptId": "api",
+      "url": "http://127.0.0.1:4567/health",
+      "method": "GET",
+      "effect": "Membaca status HTTP API; tidak memverifikasi login atau premium.",
+      "expectedStatus": 200,
+      "cookiePlacement": "header"
+    }
+  ]
+}
+```
+
+`coding.files` harus merupakan subset `analysis.sourceFiles`, maksimal delapan file existing dan tracked oleh Git. Project harus merupakan root repository Git dengan HEAD valid; file yang akan diedit harus bersih terhadap HEAD, bukan symlink, dan tidak berubah akibat redaksi secret. Jangan otomatis commit perubahan manual agar lolos guard. Model hanya menerima file yang diizinkan dan observasi/log tersanitasi. Tambahkan router/handler ke allowlist sesuai kebutuhan sebelum meminta analisis. Git harus tersedia pada PATH Windows. Checkout filter yang dapat menjalankan command lokal ditolak; hooks/fsmonitor dan protokol remote Git dinonaktifkan pada operasi workflow.
+
+Verifikasi contoh `node --check app.js` hanya menguji sintaks, bukan unit test atau perilaku service. Untuk unit test, daftarkan executable/args yang telah ditinjau, misalnya Node `--test` dengan file test yang turut masuk `analysis.sourceFiles`. Verifikasi hanya menyalin source allowlist dari worktree ke snapshot pengujian, tanpa `.env`, node_modules, data produksi atau metadata Git. Tidak ada dependency install otomatis. Tes yang membutuhkan dependency/service lain dapat gagal sampai environment pengujian disiapkan secara eksplisit. Command tidak dipilih oleh LLM dan dijalankan lewat sandbox read-only/network disabled dengan timeout 45 detik dan output 32 KiB.
+
+### Alur Telegram dan dashboard
+
+```text
+/fix bot-check/api identifikasi masalah timeout dan susun strategi perbaikannya
+```
+
+`@codex perbaiki ...` dan pesan imperatif `perbaiki ...` juga membuat rencana, bukan langsung mengedit. Jika target kurang jelas gunakan `/fix project/script ...`. Hasil `PLAN_READY` berisi identifikasi, strategi dan metadata proposal. Belum ada kode project diubah.
+
+1. Pilih **Tinjau approval coding**. Task `code` baru berstatus `awaiting_approval` menampilkan strategi, daftar file, Git base commit, hash rencana dan masa berlaku.
+2. Pilih **Setujui & Mulai Coding** atau tolak. Approval single-use, terikat owner/target/revisi registry dan payload; bukan berdasarkan jawaban "ok" yang ambigu. Plan berlaku 30 menit; task approval/eksekusi workflow 10 menit. Jika source/HEAD/revisi berubah, buat rencana baru.
+3. Agent membuat Git worktree detached dengan checkout hanya file source yang diizinkan; file tracked privat lain seperti `.env` tidak disalin. Codex tetap read-only dan menghasilkan kandidat isi file terstruktur. Agent memvalidasi scope/ukuran/redaksi lalu menulisnya hanya ke worktree setelah approval. Ini bukan shell/workspace-write bebas untuk model.
+4. Hasil `CODE_READY` menampilkan ringkasan, daftar perubahan, lokasi worktree dan diff preview tersanitasi. Diff lengkap tetap lokal di `AGENT_DATA_DIR/code-workspaces/<task-id>.diff`. Tidak ada commit, push, merge, restart service atau deployment otomatis. Preview terbatas bukan keseluruhan diff; tinjau lengkap secara lokal sebelum penerapan manual.
+5. Pilih **Siapkan pengujian worktree**, tinjau command verifikasi pada approval, lalu setujui. `VERIFY_COMPLETED` menampilkan exit code/output; exit 0 hanya berarti command yang didaftarkan tersebut berhasil, bukan bukti seluruh perilaku benar.
+6. Jika ingin membuang hasil, pilih **Tinjau Buang Worktree** dan setujui task discard. Perubahan manual pada diff atau file untracked baru menyebabkan penolakan agar data tambahan tidak ikut dihapus. Riwayat dan file diff lokal dipertahankan. Revisi rencana dibuat dengan `/fix` baru; plan yang sudah digunakan tidak dieksekusi ulang.
+
+Dashboard: buka **Akun Codex → Perbaikan & Uji Service**. Form rencana memakai alur yang sama; review/approval/hasil tersedia di detail Tasks. API owner/session/origin guard dashboard tetap berlaku. Agent lama yang tidak mengiklankan capability workflow/testing tidak menerima action baru.
+
+### Cookie privat dan pengujian endpoint
+
+Pada panel Perbaikan & Uji Service, pilih project/endpoint terdaftar terlebih dahulu, isi ID credential dan **Cookie header** (`name=value; name2=value2`), lalu simpan. Nilai disimpan satu jam melalui form; protocol membatasi maksimum 24 jam. Vault AES-256-GCM memakai key lokal dan ACL pengguna Agent/SYSTEM. Pemegang akun Windows Agent/SYSTEM tetap dapat mengaksesnya; ini bukan perlindungan terhadap administrator mesin. Vault tidak diunggah dan tidak dimasukkan ke prompt, task, audit atau respons UI. Cookie aktif dimuat ke daftar redaksi lokal pada startup/sebelum penggunaan, termasuk nilai panjang dan varian URL/base64 umum, agar pantulan yang dikenali pada log ikut disamarkan. Jika vault tidak dapat dibaca untuk redaksi, pembacaan log/investigasi ditolak sementara; kontrol proses tetap tersedia. Redaksi tetap heuristik dan tidak menjamin seluruh transformasi/format atau credential lama yang sudah dihapus; hindari logging credential pada service asal. Jangan mengirim cookie mentah lewat Telegram/voice: voice terlebih dahulu diproses provider STT. Deteksi header cookie pada teks menolak routing ke intent/Codex, tetapi jangan mengandalkan deteksi heuristik sebagai pengganti input dashboard.
+
+Credential terikat project, origin endpoint, UUID versi dan expiry. Mengganti cookie/origin menghasilkan versi baru; task yang memakai versi lama ditolak sebelum request. Daftar menampilkan metadata saja, termasuk item expired agar dapat dihapus. Maksimum 20 credential per project/100 file vault. Jika upload timeout, periksa daftar sebelum menyimpan ulang; upload tidak diulang otomatis. Credential expiry tidak otomatis menghapus file ciphertext; hapus melalui dashboard setelah tidak diperlukan. ACL private data Agent dan deny profil sandbox tetap wajib.
+
+```text
+/testservice bot-check/api-health
+/testservice bot-check/service-a service-a-test
+```
+
+`service-a` harus didaftarkan sendiri dengan kontrak endpoint yang benar, bukan endpoint contoh yang ditebak model. Bahasa alami seperti “coba uji Service A menggunakan credential service-a-test” mencocokkan nama/ID test terdaftar dan meminta approval; target ambigu meminta diperjelas. Natural-language testing melalui voice juga menuju approval, dengan referensi credential saja.
+
+Approval menampilkan URL/method, dampak yang didaftarkan, dan ID/versi credential. Endpoint harus HTTPS atau HTTP loopback terdaftar; query, fragment, username/password dalam URL ditolak. `cookiePlacement: header` mengirim header Cookie. Untuk endpoint POST yang menerima string cookie dalam JSON, gunakan `cookiePlacement: json`, `cookieField: cookie` (atau nama field terdaftar), serta `body` JSON statis bila diperlukan. Ini runner HTTP, bukan otomasi browser/Puppeteer atau injeksi cookie jar. Bentuk cookie lain membutuhkan adapter/kontrak terpisah.
+
+Request tidak mengikuti redirect atau retry, timeout maksimum 30 detik, respons dibatasi 16 KiB. Laporan menampilkan HTTP/ekspektasi, durasi, dan hanya boolean/status konvensional yang dikenali. Body, header, Set-Cookie, dan pesan string arbitrer tidak dikirim karena bisa memantulkan credential. HTTP 200 tidak membuktikan premium/login berhasil; hasil domain dapat diuji melalui `assertions` lokal, misalnya `[{"path":"data.premium","equals":true}]`. Path JSON dibatasi hingga lima segmen, nilai ekspektasi hanya boolean atau status konvensional yang dikenali; laporan menampilkan sesuai/tidak sesuai tanpa mengekspor nilai arbitrer. `testPassed` terpisah dari status task completed: completed berarti proses pengujian selesai, bukan semua assertion lulus. `/testservice` menguji **service aktif pada URL terdaftar**; worktree hasil coding belum diterapkan, sehingga ini tidak otomatis menguji kode hasil perbaikan. Penerapan ke service aktif masih manual dan terpisah dari MVP ini.
+
+### Outcome unknown dan recovery
+
+Request HTTP yang sudah dimulai tetapi kehilangan hasil menjadi `unknown`, karena efek database/login/notifikasi mungkin sudah terjadi. Verifikasi dengan identitas/cleanup proses belum pasti juga tetap unknown. Tidak ada retry otomatis. Plan/code yang terputus tidak diteruskan setelah restart; worktree parsial dapat tetap ada untuk ditinjau. Ketidakpastian pada project menghalangi mutasi berikutnya.
+
+Untuk menutup workflow unknown setelah meninjau dampak dan memastikan seluruh helper terkait berhenti, hentikan Agent (worker/API tidak perlu dihentikan oleh tool ini), gunakan ENV_FILE/data directory yang sama, lalu:
+
+```powershell
+pnpm.cmd workflow:resolve <task-id> --confirm-outcome-reviewed
+```
+
+Command lokal memeriksa identitas helper yang tercatat, menutup satu task workflow sebagai failed dengan audit, dan tidak mengubah status proses worker/API. Flag adalah pernyataan operator untuk gap identitas dan efek HTTP yang tidak bisa dibuktikan otomatis; ini tidak membatalkan efek yang sudah terjadi. Restart Agent untuk menyampaikan hasil outbox ke Controller. Jangan gunakan recovery worker sebagai pengganti review hasil pengujian. Jangan downgrade Controller/Agent saat workflow belum selesai atau unknown.

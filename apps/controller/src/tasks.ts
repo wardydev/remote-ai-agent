@@ -1,6 +1,6 @@
 import { taskForAgent } from './task-wire.js';
 import { randomUUID } from 'node:crypto';
-import { stopPlan, taskPayloadSchema, type RegistrySnapshot, type TaskEventPayload, type TaskPayload } from '@remote/protocol';
+import { MAX_PAYLOAD_BYTES, stopPlan, taskPayloadSchema, type RegistrySnapshot, type TaskEventPayload, type TaskPayload } from '@remote/protocol';
 import type { AgentRegistry } from './agents.js';
 import type { TaskRecord, TaskStore } from './task-store.js';
 
@@ -11,6 +11,8 @@ export function formatTask(task: TaskRecord): string {
     ...(task.cancelRequested && !['cancelled','completed','failed'].includes(task.status) ? ['Pembatalan diminta; menunggu verifikasi Agent.'] : []),
     ...(task.status === 'awaiting_approval' ? [`Revisi: ${task.payload.configRevision.slice(0,12)}`, 'Approval single-use; tidak mengeksekusi tanpa persetujuan.'] : []),
     ...(task.status==='unknown'&&!task.result?[task.sequence===0?'Diagnostik: NO_AGENT_EVENT. Belum ada event penerimaan/hasil Agent yang tercatat untuk task ini.':'Diagnostik: RESULT_PENDING. Hasil akhir Agent belum tercatat.','Task tidak diulang otomatis. Agent online hanya membuktikan koneksi; periksa versi/build dan log Agent.']:[]),
+    ...(task.payload.approvedPlan&&task.status==='awaiting_approval'?[task.payload.approvedPlan.summary,'File: '+task.payload.approvedPlan.files.join(', '),'Base Git: '+task.payload.approvedPlan.baseCommit,'Rencana: '+task.payload.approvedPlan.hash]:[]),
+    ...(task.payload.testDescription?[task.payload.testDescription]:[]),
     ...(task.result ? [`Hasil: ${task.result.code}`, ...(task.result.processStatus ? [`Proses: ${task.result.processStatus}`] : []),
       ...(task.result.pid ? [`PID: ${task.result.pid}`] : []), ...(task.result.text ? [task.result.text] : [])] : []),
   ].join('\n').slice(0,4000);
@@ -31,15 +33,41 @@ export class TaskService {
   async submit(actorId: string, action: TaskPayload['action'], projectId: string, scriptId: string, lines: number, updateId: number|string,prompt?: string,input?:TaskInput): Promise<TaskRecord> {
     if (this.allowedActor && actorId !== this.allowedActor) throw new Error('UNAUTHORIZED');
     if (!this.online()) throw new Error('AGENT_OFFLINE');
-    if(action==='analyze'&&this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
+    if(['code','verify','service-test','discard'].includes(action))throw new Error('USE_WORKFLOW_COMMAND');
+    if(action==='plan'&&!this.capability('code.workflow'))throw new Error('WORKFLOW_UNAVAILABLE');
+    if(['analyze','plan'].includes(action)&&this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
     const registry = await this.store.scripts(this.agentId);
     if (!registry?.projects.some(project => project.id === projectId && project.scripts.some(script => script.id === scriptId && script.enabled !== false))) throw new Error('UNKNOWN_SCRIPT');
     const project = registry.projects.find(project => project.id === projectId)!;
-    if (action === 'analyze' && (!project.analysisEnabled || !prompt?.trim())) throw new Error('ANALYSIS_DISABLED');
+    if (['analyze','plan'].includes(action) && (!project.analysisEnabled || !prompt?.trim())) throw new Error('ANALYSIS_DISABLED');
     const payload = taskPayloadSchema.parse({ ...input,action,projectId,scriptId,lines,configRevision: registry.configRevision,
       ...(['stop','restart'].includes(action) ? { plan: stopPlan(registry,projectId,scriptId) } : {}),
-      ...(action === 'analyze' ? { prompt: prompt!.trim() } : {}) });
+      ...(['analyze','plan'].includes(action) ? { prompt: prompt!.trim() } : {}) });
     return this.store.create(actorId,this.agentId,payload,`telegram:${actorId}:${input?.voiceMessageId ? "voice:"+input.voiceMessageId : updateId}`);
+  }
+  capability(name:string):boolean{return !!this.agents.list().find(agent=>agent.id===this.agentId&&agent.online&&agent.capabilities?.includes(name as any));}
+  async prepareWorkflow(actor:string,parentId:string,action:'code'|'verify'|'discard',requestId?:string):Promise<TaskRecord>{
+    if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');
+    if(!this.online()||!this.capability('code.workflow'))throw new Error('WORKFLOW_UNAVAILABLE');
+    if(action!=='discard'&&this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
+    const parent=await this.store.get(parentId,actor);const proposal=action==='code'?parent?.result?.proposal:parent?.payload.approvedPlan;
+    if(!parent||parent.status!=='completed'||!proposal||(action==='code'?parent.result?.code!=='PLAN_READY':parent.result?.code!=='CODE_READY')||(action==='code'&&Date.parse(proposal.expiresAt)<=Date.now()))throw new Error('PLAN_UNAVAILABLE');
+    const registry=await this.store.scripts(this.agentId);if(parent.agentId!==this.agentId||registry?.configRevision!==parent.payload.configRevision)throw new Error('REGISTRY_CHANGED');
+    const project=registry!.projects.find(project=>project.id===parent.payload.projectId);
+    if(action==='verify'&&!project?.verifyCommand)throw new Error('VERIFY_UNAVAILABLE');
+    const payload=taskPayloadSchema.parse({testDescription:action==='verify'?'Verifikasi: '+project!.verifyCommand:action==='discard'?'Buang worktree terpisah hasil coding ini. Project aktif tidak diubah.':undefined,action,projectId:parent.payload.projectId,scriptId:parent.payload.scriptId,configRevision:parent.payload.configRevision,proposalId:proposal.id,proposalHash:proposal.hash,approvedPlan:proposal});
+    if(Buffer.byteLength(JSON.stringify(payload))>MAX_PAYLOAD_BYTES-1024)throw new Error('WORKFLOW_PAYLOAD_TOO_LARGE');
+    return this.store.create(actor,this.agentId,payload,`workflow:${action}:${parent.id}${action==='code'?'':':'+(requestId??randomUUID())}`);
+  }
+  async serviceTest(actor:string,projectId:string,testId:string,credentialId:string|undefined,credentialVersion:string|undefined,requestId:string,input?:TaskInput):Promise<TaskRecord>{
+    if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');
+    if(!this.online()||!this.capability('service.testing'))throw new Error('WORKFLOW_UNAVAILABLE');
+    const registry=await this.store.scripts(this.agentId);const test=registry?.projects.find(project=>project.id===projectId)?.serviceTests?.find(test=>test.id===testId);
+    if(!test)throw new Error('UNKNOWN_TEST');
+    const payload=taskPayloadSchema.parse({...input,action:'service-test',projectId,scriptId:test.scriptId,testId,configRevision:registry!.configRevision,credentialId,credentialVersion,
+      testDescription:`${test.name}: ${test.method} ${test.url}\nDampak: ${test.effect}\nCredential: ${credentialId??'tanpa cookie'}; versi ${credentialVersion??'—'}. Endpoint service aktif terdaftar; hasil coding belum diterapkan. Tidak mengikuti redirect atau retry.`});
+    if(Buffer.byteLength(JSON.stringify(payload))>MAX_PAYLOAD_BYTES-1024)throw new Error('WORKFLOW_PAYLOAD_TOO_LARGE');
+    return this.store.create(actor,this.agentId,payload,`service-test:${actor}:${input?.voiceMessageId??requestId}`);
   }
   async approve(id: string, actor: string, accept: boolean): Promise<TaskRecord | undefined> {
     if (this.allowedActor && actor !== this.allowedActor) return;

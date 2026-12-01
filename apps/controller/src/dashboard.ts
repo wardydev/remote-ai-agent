@@ -1,6 +1,8 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { credentialRequestSchema } from '@remote/protocol';
+import type { CredentialService } from './credentials.js';
 import { registryChangeSchema, taskActionSchema, resourceId } from '@remote/protocol';
 import { z } from 'zod';
 import type { ControllerConfig } from './config.js';
@@ -11,7 +13,7 @@ import type { UsageService } from './usage.js';
 import type { CodexAuthService } from './codex-auth-service.js';
 
 export function installDashboard(app: FastifyInstance,config: ControllerConfig,services: {
-  tasks: TaskService; registry: AgentRegistry; registryManagement: RegistryManagement; telemetry: TelemetryCache; usage: UsageService;codexAuth?:CodexAuthService;
+  tasks: TaskService; registry: AgentRegistry; registryManagement: RegistryManagement; telemetry: TelemetryCache; usage: UsageService;codexAuth?:CodexAuthService;credentials?:CredentialService;
 }) {
   const salt = randomBytes(16); const password = scryptSync(config.DASHBOARD_PASSWORD!,salt,32);
   const sessions = new Map<string,number>(); const attempts = new Map<string,{ count: number; until: number }>();
@@ -88,6 +90,18 @@ export function installDashboard(app: FastifyInstance,config: ControllerConfig,s
     const id = z.object({ id: z.string().uuid() }).parse(request.params).id;
     const { accept } = z.object({ accept: z.boolean() }).strict().parse(request.body);
     return await services.tasks.approve(id,actor,accept) ?? reply.code(409).send({ error: 'APPROVAL_EXPIRED' });
+  }));
+  app.post('/dashboard/api/workflows/:id',safe(async request=>{
+    const {id}=z.object({id:z.string().uuid()}).parse(request.params);const {action,requestId}=z.object({action:z.enum(['code','verify','discard']),requestId:z.string().uuid().optional()}).strict().parse(request.body);
+    return services.tasks.prepareWorkflow(actor,id,action,requestId);
+  }));
+  app.post('/dashboard/api/service-tests',safe(async request=>{
+    const input=z.object({projectId:resourceId,testId:resourceId,credentialId:resourceId.optional(),credentialVersion:z.string().uuid().optional(),requestId:z.string().uuid()}).strict().parse(request.body);
+    return services.tasks.serviceTest(actor,input.projectId,input.testId,input.credentialId,input.credentialVersion,input.requestId);
+  }));
+  app.post('/dashboard/api/credentials',{bodyLimit:12288},safe(async request=>{
+    if(!services.credentials)throw new Error('WORKFLOW_UNAVAILABLE');
+    const input=credentialRequestSchema.omit({actorId:true}).parse(request.body);return services.credentials.request(input);
   }));
   app.post('/dashboard/api/registry',safe(async request => {
     const input = registryChangeSchema.omit({ actorId: true }).parse(request.body);

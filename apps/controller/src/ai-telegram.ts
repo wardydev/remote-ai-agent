@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { matchScriptLabels } from './script-matching.js';
+import type { CredentialService } from './credentials.js';
 import type { Bot, Context } from 'grammy';
 import { redactText, resourceId, type RegistrySnapshot } from '@remote/protocol';
 import type { TaskService,TaskInput } from './tasks.js';
@@ -12,7 +15,7 @@ export interface AiRouter {
  generation(actor:string):number;
  close():Promise<void>;
 }
-export function installAiCommands(bot: Bot,options: { tasks?: TaskService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[];systemInput?:(ctx:Context,text:string)=>Promise<boolean> }): AiRouter {
+export function installAiCommands(bot: Bot,options: { tasks?: TaskService; credentials?:CredentialService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[];systemInput?:(ctx:Context,text:string)=>Promise<boolean> }): AiRouter {
   const pending = new Map<string,{ text: string; attempts: number; projectId: string; revision: string; expiresAt: number; input?:TaskInput; question:string }>();
   const busy = new Set<string>();
   let closed=false;const work=new Set<Promise<void>>();
@@ -33,7 +36,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; inten
     if (!found) throw new Error('SELECT_PROJECT');
     return { tasks,registry: registry!,project: found };
   }
-  async function diagnose(ctx: Context,input: string,source?:TaskInput) {
+  async function diagnose(ctx: Context,input: string,source?:TaskInput,action:'analyze'|'plan'='analyze') {
     const actor = String(ctx.from!.id);
     reset(actor);
     const generation=generations.get(actor)??0;
@@ -49,7 +52,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; inten
       if (!question || question.length > 2000) { await ctx.reply('Gunakan /codex [project/script] <pertanyaan>, maksimal 2000 karakter.'); return; }
       const selected = await project(ctx,projectId);
       if(closed||(generations.get(actor)??0)!==generation)return;
-      const status = statusQuestion(question,selected.project.scripts);
+      const status = action==='plan'?undefined:statusQuestion(question,selected.project.scripts);
       const namedTarget = status?.target ?? mentionedTarget(question,selected.project.scripts);
       const target = scriptId && (!scriptFromReply || !namedTarget) ? selected.project.scripts.find(script => script.id === scriptId)
         : status && !status.target ? undefined : targetScript(selected.project,namedTarget ?? 'bot-login');
@@ -58,7 +61,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; inten
         await replyTask(ctx,await (source?selected.tasks.submit(actor,'status',selected.project.id,target.id,50,ctx.update.update_id,undefined,source):selected.tasks.submit(actor,'status',selected.project.id,target.id,50,ctx.update.update_id)),selected.tasks); return;
       }
       if (!selected.project.analysisEnabled || !target) { await ctx.reply('Investigasi belum diaktifkan pada registry project.'); return; }
-      const task = await selected.tasks.submit(actor,'analyze',selected.project.id,target.id,50,ctx.update.update_id,redactText(question,options.secrets),...(source?[source]:[]));
+      const task = await selected.tasks.submit(actor,action,selected.project.id,target.id,50,ctx.update.update_id,redactText(question,options.secrets),...(source?[source]:[]));
       await replyTask(ctx,task,selected.tasks);
     } catch { await ctx.reply('Investigasi belum selesai diproses. Periksa /tasks sebelum mengirim ulang, serta /projects, /use, koneksi Agent, dan konfigurasi analysis.'); }
   }
@@ -74,7 +77,9 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; inten
     try { await options.tasks.store.useProject(String(ctx.from!.id),options.tasks.agentId,id); await ctx.reply(`Project aktif: ${id}`); }
     catch { await ctx.reply('Project tidak dikenal atau penyimpanan context belum siap.'); }
   });
-  bot.command('codex',ctx => diagnose(ctx,ctx.match));
+  bot.command('codex',ctx => diagnose(ctx,ctx.match,undefined,/\b(perbaiki|benahi|fix)\b/i.test(ctx.match)?'plan':'analyze'));
+  bot.command('fix',ctx => diagnose(ctx,ctx.match,undefined,'plan'));
+  bot.command('testservice',ctx => serviceRequest(ctx,ctx.match));
   bot.command('cancel',async ctx => {
     const id = ctx.match.trim();
     if (!/^[a-f0-9-]{36}$/i.test(id) || !options.tasks?.store.cancel) { await ctx.reply('Gunakan /cancel <task-id> untuk investigasi Codex.'); return; }
@@ -82,11 +87,30 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; inten
       await ctx.reply(accepted ? 'Pembatalan investigasi diminta. Periksa /tasks; hasil cancelled menunggu verifikasi Agent jika proses sudah aktif.' : 'Task tidak ditemukan, sudah selesai, atau bukan investigasi Codex.');
     } catch { await ctx.reply('Pembatalan belum tersimpan. Periksa /tasks sebelum mencoba lagi.'); }
   });
+  async function serviceRequest(ctx:Context,text:string,input?:TaskInput,natural=false){
+    try{
+      if(!options.tasks||!options.credentials)throw new Error();
+      if(/(?:cookie|cookies|session|token)\s*[:=]|[;=]/i.test(text)){await ctx.reply('Masukkan cookie melalui dashboard Perbaikan & Uji. Sebut hanya ID credential di Telegram.');return;}
+      const selected=await project(ctx);
+      if(natural&&/\b(jangan|tidak|bukan|tanpa|without|do not)\b/i.test(text)){await ctx.reply('Perjelas pengujian melalui /testservice project/test-id [credential-id], lalu tinjau approval.');return;}
+      if(natural){const matches=matchScriptLabels(text,selected.project.serviceTests??[]);if(matches.length!==1){await ctx.reply('Pilih pengujian terdaftar: '+(selected.project.serviceTests??[]).map(test=>test.id+' — '+test.name).join(', '));return;}const credential=/\b(?:credential|kredensial|cookie|cookies)\s+([A-Za-z0-9_-]{1,64})\b/i.exec(text)?.[1];text=selected.project.id+'/'+matches[0]!.id+(credential?' '+credential:'');}
+      const tokens=text.trim().split(/\s+/);if(tokens.length>2){await ctx.reply('Gunakan /testservice project/test-id [credential-id].');return;}const explicit=tokens[0]?.split('/');
+      const targetProject=explicit?.length===2?await project(ctx,explicit[0]):selected;
+      const test=targetProject.project.serviceTests?.find(test=>test.id===(explicit?.length===2?explicit[1]:tokens[0]));
+      if(!test){await ctx.reply('Gunakan /testservice project/test-id [credential-id]. Pengujian terdaftar: '+(targetProject.project.serviceTests??[]).map(test=>test.id+' — '+test.name).join(', '));return;}
+      const id=tokens[1];let version:string|undefined;
+      if(id){const list=await options.credentials.request({id:randomUUID(),action:'list',projectId:targetProject.project.id});version=list.credentials.find(value=>value.id===id&&Date.parse(value.expiresAt)>Date.now())?.version;if(!version){await ctx.reply('Credential belum tersedia atau kedaluwarsa. Periksa dashboard.');return;}}
+      const task=await selected.tasks.serviceTest(String(ctx.from!.id),targetProject.project.id,test.id,id,version,String(ctx.update.update_id),input);await replyTask(ctx,task,selected.tasks);
+    }catch{await ctx.reply('Pengujian belum dijadwalkan. Periksa Agent, registry test, dan credential dashboard.');}
+  }
   async function handle(ctx:Context,raw:string,input?:TaskInput,expectedGeneration?:number):Promise<void> {
     const text = input ? raw.trim().replace(/^codex[,:]?\s+/i,'@codex ') : raw.trim(); const actor = String(ctx.from!.id);
     if(closed || expectedGeneration!==undefined&&expectedGeneration!==(generations.get(actor)??0))return;
     if(input&&await options.systemInput?.(ctx,text))return;
-    if (/^@codex(?:\s|$)/i.test(text)) { await diagnose(ctx,text.replace(/^@codex\s*/i,''),input); return; }
+    if(/\b(?:cookies?|authorization|session|access_token)["']?\s*[:=]\s*\S+/i.test(text)){await ctx.reply('Masukkan credential melalui dashboard Perbaikan & Uji, lalu sebut ID-nya. Nilai cookie tidak diteruskan ke intent/Codex.');return;}
+    if (/^@codex(?:\s|$)/i.test(text)) { await diagnose(ctx,text.replace(/^@codex\s*/i,''),input,/\b(perbaiki|benahi|fix)\b/i.test(text)?'plan':'analyze'); return; }
+    if(/^(?:(?:tolong|coba|bantu)\s+)?(?:uji|tes|test)\b/i.test(text)){await serviceRequest(ctx,text,input,true);return;}
+    if(/^(?:(?:tolong|coba|bantu)\s+)?(?:perbaiki|benahi|fix)\b/i.test(text)){await diagnose(ctx,text,input,'plan');return;}
     if (text.startsWith('/')) { await ctx.reply('Command tidak dikenal. Gunakan /help.'); return; }
     if (/^(batal|batalkan|cancel)$/i.test(text)) { reset(actor); await ctx.reply('Klarifikasi dibatalkan. Untuk task aktif gunakan /cancel <task-id>.'); return; }
     if (!options.intent || !options.tasks) { await ctx.reply('Intent AI belum aktif. Gunakan command pada /help atau @codex.'); return; }

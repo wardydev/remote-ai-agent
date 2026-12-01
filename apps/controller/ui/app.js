@@ -82,7 +82,7 @@ else if (view === 'agents') {
     const agents = state.agents ?? [];
     main.append(el('div', { class: 'agent-grid' }, ...(agents.length ? agents.map(agent => el('article', { class: 'agent-card' }, el('div', { class: 'agent-title' }, el('div', { class: 'feature-icon' }, icon('server')), badge(agent.online ? 'running' : 'stale', agent.online ? 'Online' : 'Offline')), el('h3', {}, agent.id), el('p', { class: 'muted' }, agent.metrics.hostname), definition([['Platform', agent.metrics.platform + ' ' + agent.metrics.release], ['Terakhir terlihat', date(agent.lastSeenAt)], ['Memori bebas', (agent.metrics.freeMemoryBytes / 1024 ** 3).toFixed(1) + ' GiB'], ['Uptime', Math.floor(agent.metrics.uptimeSeconds / 3600) + ' jam']]), el('meter', { min: 0, max: agent.metrics.totalMemoryBytes, value: agent.metrics.totalMemoryBytes - agent.metrics.freeMemoryBytes, 'aria-label': 'Memori terpakai' }), el('p', { class: 'hint' }, 'Observasi koneksi, bukan bukti semua script berjalan.'), button('Baca usage Codex', () => showUsage(), '', 'spark'))) : [empty('Menunggu Agent', 'Jalankan Agent di Windows untuk melihat mesin Anda.', 'server')])));
 }
-else if (view === 'codex') { main.append(codexAccount()); }
+else if (view === 'codex') { main.append(button('Perbaikan & Uji Service',openWorkflowPanel,'primary','code'),codexAccount()); }
 else if (view === 'tasks') {
     main.append(taskTable(), changes());
 } }
@@ -139,13 +139,15 @@ function renderTaskBody(task) { let body = $('task-body'); if (!body) {
     body = el('div', { id: 'task-body', class: 'panel-body' });
     $('panel').append(body);
 } body.replaceChildren(el('div', { class: 'task-box' }, badge(task.status), el('span', { class: 'mono' }, task.id), el('div', {}, 'Berlaku sampai ' + date(task.expiresAt)))); if (task.status === 'awaiting_approval') {
-    body.append(el('div', { class: 'approval-plan' }, el('strong', {}, 'Tinjau sebelum menyetujui'), el('div', {}, 'Urutan stop: ' + (task.payload.plan ?? [task.payload.scriptId]).join(' → ')), task.payload.action === 'restart' ? el('div', {}, 'Start kembali: ' + task.payload.scriptId + ' saja.') : null, el('div', { class: 'hint' }, 'Persetujuan sekali pakai, terikat target dan revisi registry.')), el('div', { class: 'panel-footer' }, button('Tolak', () => approve(task, false), '', 'close'), button('Setujui ' + task.payload.action, () => approve(task, true), 'danger', 'check')));
+    body.append(el('div', { class: 'approval-plan' }, el('strong', {}, 'Tinjau sebelum menyetujui'), task.payload.approvedPlan?el('pre',{class:'terminal'},task.payload.approvedPlan.summary+(task.payload.testDescription?'\n'+task.payload.testDescription:'')+'\nFile: '+task.payload.approvedPlan.files.join(', ')+'\nBase Git: '+task.payload.approvedPlan.baseCommit+'\nHash: '+task.payload.approvedPlan.hash):task.payload.testDescription?el('pre',{class:'terminal'},task.payload.testDescription):el('div', {}, 'Target: ' + task.payload.scriptId), task.payload.action === 'restart' ? el('div', {}, 'Start kembali: ' + task.payload.scriptId + ' saja.') : null, el('div', { class: 'hint' }, 'Persetujuan sekali pakai, terikat target dan revisi registry.')), el('div', { class: 'panel-footer' }, button('Tolak', () => approve(task, false), '', 'close'), button('Setujui ' + task.payload.action, () => approve(task, true), 'danger', 'check')));
 } if (task.result) {
     body.append(el('p', { class: 'muted' }, 'Hasil: ' + task.result.code + (task.result.pid ? ' · PID ' + task.result.pid : '')), el('pre', { class: 'terminal' }, task.result.text ?? (task.result.processStatus ? 'Proses: ' + task.result.processStatus : 'Tidak ada output tambahan.')));
 }
 else if (task.status !== 'awaiting_approval') {
     body.append(el('p', { class: 'muted' }, ['queued', 'dispatched', 'accepted', 'running'].includes(task.status) ? 'Task sedang diproses. Panel ini diperbarui otomatis.' : 'Tidak ada laporan tambahan.'));
-} if (task.payload.action === 'analyze' && !['completed', 'failed', 'cancelled', 'expired'].includes(task.status)) {
+} if(task.status==='completed'&&task.result?.code==='CODE_READY'){body.append(button('Tinjau Buang Worktree',async()=>{try{openTask(await post('workflows/'+task.id,{action:'discard',requestId:crypto.randomUUID()}));}catch(error){toast(error.message);}},'danger','close'));}
+if(task.status==='completed'&&['PLAN_READY','CODE_READY'].includes(task.result?.code)){body.append(button(task.result.code==='PLAN_READY'?'Tinjau Approval Coding':'Siapkan Pengujian Worktree',async()=>{try{const next=await post('workflows/'+task.id,{action:task.result.code==='PLAN_READY'?'code':'verify',requestId:crypto.randomUUID()});openTask(next);await refresh();}catch(error){toast(error.message);}},'primary','check'));}
+if (['analyze','plan','code'].includes(task.payload.action) && !['completed', 'failed', 'cancelled', 'expired'].includes(task.status)) {
     body.append(button('Minta pembatalan', async () => { try {
         await post('cancel/' + task.id);
         toast('Pembatalan diminta. Tunggu konfirmasi Agent.');
@@ -351,4 +353,27 @@ async function authOperation(action,confirmed=false){
  const request=authRetry?.action===action?{...authRetry,confirmed}:{id:crypto.randomUUID(),action,confirmed};authRetry=request;
  try{const result=await post('codex/auth',request);authRetry=null;closePanel();toast('Permintaan '+authActions[action].toLowerCase()+' tersimpan. Tunggu respons Agent.');if(state?.codexAuth){state.codexAuth.busy=!['succeeded','failed','cancelled','expired','interrupted'].includes(result.status);}await refresh();}
  catch(error){toast(error.message);}finally{authSubmitting=false;if(view==='codex')render();}
+}
+
+function openWorkflowPanel() {
+ drawer={kind:'workflow'};openPanel('PERBAIKAN & UJI','Rencana dahulu, coding setelah disetujui.','Cookie disimpan privat di Agent dan terikat origin endpoint. Project aktif tidak otomatis diubah.');
+ const body=el('div',{class:'panel-body workflow-form'});$('panel').append(body);
+ const project=el('select',{'aria-label':'Project'},...(state.registry?.projects??[]).map(item=>el('option',{value:item.id},item.name)));
+ const script=el('select',{'aria-label':'Script'}),test=el('select',{'aria-label':'Pengujian service'}),credential=el('select',{'aria-label':'Credential'},el('option',{value:''},'Tanpa cookie'));
+ const issue=el('textarea',{rows:5,maxlength:2000,placeholder:'Jelaskan masalah dan perilaku yang diharapkan…','aria-label':'Masalah yang perlu dianalisis'});
+ const cookieId=el('input',{maxlength:64,placeholder:'ID credential, misalnya service-a-test','aria-label':'ID credential'});
+ const cookie=el('input',{type:'password',maxlength:4096,autocomplete:'off',placeholder:'Cookie header: name=value; name2=value2','aria-label':'Cookie privat'});
+ const selected=()=>state.registry?.projects.find(item=>item.id===project.value);
+ const renderTargets=()=>{script.replaceChildren(...(selected()?.scripts??[]).map(item=>el('option',{value:item.id},item.name??item.id)));test.replaceChildren(...(selected()?.serviceTests??[]).map(item=>el('option',{value:item.id},item.name)));credential.replaceChildren(el('option',{value:''},'Tanpa cookie'));};
+ project.onchange=()=>{cookie.value='';cookieId.value='';renderTargets();};test.onchange=()=>{cookie.value='';cookieId.value='';credential.value='';};renderTargets();
+ const metadata=items=>{credential.replaceChildren(el('option',{value:''},'Tanpa cookie'),...items.map(item=>el('option',{value:item.id+'|'+item.version},item.id+' · '+item.origin+' · berlaku sampai '+date(item.expiresAt))));};
+ const wrap=async(action,node)=>{node.disabled=true;try{await action();}catch(error){toast(error.message);}finally{node.disabled=false;}};
+ const plan=button('Identifikasi & Buat Rencana',()=>wrap(async()=>{if(!issue.value.trim())return;const task=await post('tasks',{requestId:crypto.randomUUID(),projectId:project.value,scriptId:script.value,action:'plan',prompt:issue.value});openTask(task);await refresh();},plan),'primary','spark');
+ const list=button('Periksa Credential',()=>wrap(async()=>{const result=await post('credentials',{id:crypto.randomUUID(),action:'list',projectId:project.value});if(!result.ok)throw new Error('Credential belum tersedia pada Agent.');metadata(result.credentials);},list));
+ const save=button('Simpan Cookie · 1 jam',()=>wrap(async()=>{try{if(!selected()?.serviceTests?.some(item=>item.id===test.value))throw new Error('Pilih endpoint pengujian terdaftar sebelum menyimpan cookie.');const result=await post('credentials',{id:crypto.randomUUID(),action:'put',projectId:project.value,credentialId:cookieId.value,origin:new URL(selected().serviceTests.find(item=>item.id===test.value).url).origin,cookie:cookie.value,expiresAt:new Date(Date.now()+3600000).toISOString()});if(!result.ok)throw new Error('Cookie belum terkonfirmasi tersimpan. Periksa daftar sebelum mencoba ulang.');metadata(result.credentials);toast('Credential disimpan pada Agent.');}finally{cookie.value='';}},save),'primary','shield');
+ const remove=button('Hapus Credential Terpilih',()=>wrap(async()=>{const id=credential.value.split('|')[0];if(!id)return;const result=await post('credentials',{id:crypto.randomUUID(),action:'delete',projectId:project.value,credentialId:id});if(!result.ok)throw new Error('Hasil penghapusan belum diketahui. Periksa daftar.');metadata(result.credentials);},remove),'danger');
+ const run=button('Tinjau Pengujian Service',()=>wrap(async()=>{const [id,version]=credential.value.split('|');const task=await post('service-tests',{requestId:crypto.randomUUID(),projectId:project.value,testId:test.value,...(id?{credentialId:id,credentialVersion:version}:{})});openTask(task);await refresh();},run),'primary','play');
+ body.append(el('label',{},'Project',project),el('h3',{},'Perbaikan kode'),el('label',{},'Target',script),issue,plan,
+   el('h3',{},'Endpoint pengujian'),test,el('h3',{},'Credential pengujian'),el('p',{class:'hint'},'Masukkan cookie melalui form ini. Nilai tidak ditampilkan kembali atau dikirim ke Codex. Jika koneksi terputus, periksa daftar sebelum menyimpan ulang.'),cookieId,cookie,save,list,credential,remove,
+   el('h3',{},'Uji service'),el('p',{class:'hint'},'Hanya endpoint terdaftar. Task menampilkan target dan dampak untuk disetujui sebelum request dikirim.'),run);
 }

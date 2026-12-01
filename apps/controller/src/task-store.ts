@@ -93,13 +93,13 @@ export class MySqlTaskStore implements TaskStore {
       }
       const [configuring] = await c.execute<RowDataPacket[]>("SELECT id FROM raa_registry_changes WHERE agent_id=? AND status='pending' LIMIT 1",[agentId]);
       if (configuring.length) throw new Error('REGISTRY_UPDATING');
-      if(payload.action==='analyze'){
+      if(['analyze','plan','code'].includes(payload.action)){
         const [auth]=await c.execute<RowDataPacket[]>('SELECT active_operation_id FROM raa_codex_auth_state WHERE agent_id=?',[agentId]);
         if(auth[0]?.active_operation_id)throw new Error('CODEX_BUSY');
       }
       const [target] = await c.execute<RowDataPacket[]>('SELECT config_revision FROM raa_scripts WHERE agent_id=? AND project_id=? AND id=? AND active=TRUE', [agentId,payload.projectId,payload.scriptId]);
       if (target[0]?.config_revision !== payload.configRevision) throw new Error('REGISTRY_CHANGED');
-      const id = randomUUID(); const now = Date.now(); const expires = now + 120_000;
+      const id = randomUUID(); const now = Date.now(); const expires = now + (['code','verify','service-test','discard'].includes(payload.action)?600_000:120_000);
       const status = needsApproval(payload.action) ? 'awaiting_approval' : 'queued';
       await c.execute('INSERT INTO raa_tasks(id,actor_id,agent_id,project_id,script_id,action,payload_json,status,idempotency_key,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
         [id,actorId,agentId,payload.projectId,payload.scriptId,payload.action,JSON.stringify(payload),status,key,expires,now,now]);
@@ -143,7 +143,7 @@ export class MySqlTaskStore implements TaskStore {
     return this.transaction(async c => {
       await c.execute('SELECT id FROM raa_agents WHERE id=? FOR UPDATE', [agentId]);
       const [rows] = await c.execute<RowDataPacket[]>(`SELECT t.* FROM raa_tasks t WHERE t.agent_id=? AND t.status='queued' AND t.expires_at>? AND (? IS NULL OR t.actor_id=?)
-        AND t.cancel_requested=FALSE AND (t.action IN ('logs','status','analyze') OR NOT EXISTS (SELECT 1 FROM raa_tasks b WHERE b.agent_id=t.agent_id AND b.project_id=t.project_id AND b.action IN ('start','stop','restart') AND b.status IN ('dispatched','accepted','running','unknown')))
+        AND t.cancel_requested=FALSE AND (t.action IN ('logs','status','analyze','plan') OR NOT EXISTS (SELECT 1 FROM raa_tasks b WHERE b.agent_id=t.agent_id AND b.project_id=t.project_id AND b.action IN ('start','stop','restart','code','verify','service-test','discard') AND b.status IN ('dispatched','accepted','running','unknown')))
         ORDER BY t.created_at,t.id LIMIT 1 FOR UPDATE SKIP LOCKED`, [agentId,Date.now(),actorId ?? null,actorId ?? null]);
       if (!rows[0]) return;
       const row = record(rows[0]);
@@ -223,7 +223,7 @@ export class MySqlTaskStore implements TaskStore {
   async cancel(id: string,actorId: string): Promise<boolean> {
     return this.transaction(async c => {
       const [rows] = await c.execute<RowDataPacket[]>('SELECT * FROM raa_tasks WHERE id=? AND actor_id=? FOR UPDATE',[id,actorId]);
-      if (!rows[0] || rows[0].action !== 'analyze' || terminalStatuses.includes(rows[0].status)) return false;
+      if (!rows[0] || !['analyze','plan','code'].includes(rows[0].action) || terminalStatuses.includes(rows[0].status)) return false;
       const queued = rows[0].status === 'queued';
       await c.execute('UPDATE raa_tasks SET cancel_requested=TRUE,status=?,updated_at=?,notification_version=notification_version+1 WHERE id=?',[queued ? 'cancelled' : rows[0].status,Date.now(),id]);
       await this.audit(c,actorId,id,'analysis.cancel',queued ? 'cancelled' : 'requested'); return true;

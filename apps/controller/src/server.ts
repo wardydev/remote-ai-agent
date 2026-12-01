@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { ControllerConfig } from './config.js';
 import { AgentRegistry } from './agents.js';
 import { UsageService } from './usage.js';
+import { CredentialService } from './credentials.js';
 import { TaskService } from './tasks.js';
 import type { TaskStore } from './task-store.js';
 import { RegistryManagement,TelemetryCache } from './registry-management.js';
@@ -20,7 +21,7 @@ export function validAgentCredentials(expectedId: string, expectedToken: string,
 export function createController(config: ControllerConfig, taskStore?: TaskStore) {
   const app = Fastify({ logger: {
     level: config.LOG_LEVEL,
-    redact: ['req.headers.authorization', 'req.headers.cookie', 'token', 'password'],
+    redact: ['req.headers.authorization', 'req.headers.cookie','req.body.cookie', 'token', 'password'],
   }, disableRequestLogging: true, bodyLimit: MAX_PAYLOAD_BYTES });
   const registry = new AgentRegistry();
   const sockets = new Map<string, WebSocket>();
@@ -32,11 +33,12 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   };
   const usage = new UsageService(registry,send);
   const tasks = taskStore ? new TaskService(taskStore,registry,config.AGENT_ID,config.AGENT_TOKEN,send,config.TELEGRAM_OWNER_ID) : undefined;
+  const credentials=tasks?new CredentialService(tasks,config.TELEGRAM_OWNER_ID??'',send):undefined;
   const registryManagement = taskStore ? new RegistryManagement(taskStore,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID ?? '',send) : undefined;
   const telemetry = new TelemetryCache();
   const codexAuth=config.CODEX_AUTH_ENABLED==='true'&&taskStore?.auth?new CodexAuthService(taskStore.auth,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID!,send,usage):undefined;
   if(tasks&&codexAuth)tasks.authGuard=async()=>{const state=await codexAuth.store.state(config.AGENT_ID);return !state.activeOperationId&&state.state?.status==='signed_in';};
-  if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage,codexAuth });
+  if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage,codexAuth,credentials });
   const taskTimer = setInterval(() => { void tasks?.tick().catch(() => app.log.error('Task queue operation failed; no task automatically replayed')); },1000);
   taskTimer.unref();
   const registryTimer = setInterval(() => { void registryManagement?.tick().catch(() => app.log.error('Registry queue operation failed')); },2000);
@@ -104,6 +106,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         }
         if (sockets.get(agentId) !== ws) { ws.close(1008, 'Connection superseded'); return; }
         lastSeen = Date.now();
+        if(event.type==='credential.result'){credentials?.result(event.payload);return;}
         if(event.type==='codex.auth.progress'||event.type==='codex.auth.snapshot'||event.type==='codex.auth.challenge'){
           if(!codexAuth||!registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('codex.auth')))return;
           if(pendingEvents>=100){ws.close(1013,'Persistence backpressure');return;}pendingEvents++;
@@ -157,7 +160,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   });
 
   app.addHook('onClose', async () => {
-    usage.close();
+    usage.close();credentials?.close();
     clearInterval(taskTimer);
     clearInterval(registryTimer);
     clearInterval(authTimer);await codexAuth?.close();
@@ -166,5 +169,5 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
   });
-  return { app, registry, usage, tasks,registryManagement,telemetry,codexAuth };
+  return { app, registry, usage, tasks,registryManagement,telemetry,codexAuth,credentials };
 }

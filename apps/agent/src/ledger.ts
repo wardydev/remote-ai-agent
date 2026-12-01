@@ -25,19 +25,21 @@ export class ExecutionLedger {
       CREATE TABLE IF NOT EXISTS local_audit(id TEXT PRIMARY KEY, script_key TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS analysis_jobs(task_id TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS analysis_context(context_key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS workflow_records(id TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS registry_changes(id TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS codex_auth_state(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS codex_auth_operations(id TEXT PRIMARY KEY,value TEXT NOT NULL);
       INSERT OR IGNORE INTO schema_migrations VALUES(1);`);
     try { this.transaction(() => {
       const version = this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number };
-      if (version.version > 4) throw new Error('Ledger schema is newer than this Agent');
+      if (version.version > 5) throw new Error('Ledger schema is newer than this Agent');
       const previous = this.db.prepare('SELECT expires_at FROM runtime_owner WHERE id=1').get() as { expires_at: number } | undefined;
       if (previous && previous.expires_at > Date.now()) throw new Error('Another Agent owns this ledger; wait for lease expiry');
       this.db.prepare('INSERT OR REPLACE INTO runtime_owner VALUES(1,?,?)').run(this.owner, Date.now() + 30_000);
       this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(2)');
       this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(3)');
       this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(4)');
+      this.db.exec('INSERT OR IGNORE INTO schema_migrations VALUES(5)');
       this.db.exec("UPDATE execution_ledger SET status='unknown' WHERE status IN ('accepted','running')");
     }); } catch (error) { this.db.close(); throw error; }
   }
@@ -45,6 +47,10 @@ export class ExecutionLedger {
     this.db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  workflow(id:string,value?:unknown):any {
+    if(value!==undefined){this.assertOwner();this.db.prepare('INSERT OR REPLACE INTO workflow_records VALUES(?,?)').run(id,JSON.stringify(value));}
+    const row=this.db.prepare('SELECT value FROM workflow_records WHERE id=?').get(id) as {value:string}|undefined;return row?JSON.parse(row.value):undefined;
   }
   renew(): void {
     const result = this.db.prepare('UPDATE runtime_owner SET expires_at=? WHERE id=1 AND owner=?').run(Date.now() + 30_000, this.owner);
@@ -65,7 +71,7 @@ export class ExecutionLedger {
       const key = `${task.payload.projectId}/${task.payload.scriptId}`;
       if (mutating(task.payload.action)) {
         const prefix = task.payload.projectId+'/';
-        const active = this.db.prepare("SELECT id FROM execution_ledger WHERE substr(script_key,1,?)=? AND action IN ('start','stop','restart') AND status IN ('accepted','running','unknown') LIMIT 1").get(prefix.length,prefix);
+        const active = this.db.prepare("SELECT id FROM execution_ledger WHERE substr(script_key,1,?)=? AND action IN ('start','stop','restart','code','verify','service-test','discard') AND status IN ('accepted','running','unknown') LIMIT 1").get(prefix.length,prefix);
         if (active) return 'busy';
       }
       if (task.approval) this.db.prepare('INSERT INTO used_approvals VALUES(?,?)').run(task.approval.id, task.id);
@@ -130,6 +136,11 @@ export class ExecutionLedger {
       this.db.prepare('INSERT INTO local_audit VALUES(?,?,?,?)').run(randomUUID(),key,'operator_confirmed_tree_stopped',Date.now());
     });
   }
+  resolveWorkflow(id:string):void {
+    this.transaction(()=>{this.assertOwner();const row=this.get(id);if(!row||row.status!=='unknown'||!['plan','code','verify','service-test','discard'].includes(row.task.payload.action))throw new Error('NOT_UNKNOWN_WORKFLOW');
+      this.clearAnalysisJob(id);this.emitInside(id,'failed',{code:'WORKFLOW_FAILED',text:'Ditutup oleh operator lokal setelah meninjau hasil/dampak dan memastikan helper terkait berhenti. Tidak ada retry atau rollback otomatis.'});
+      this.db.prepare('INSERT INTO local_audit VALUES(?,?,?,?)').run(randomUUID(),row.task.payload.projectId+'/'+row.task.payload.scriptId,'workflow_outcome_reviewed',Date.now());});
+  }
   unfinished(): LedgerTask[] { return (this.db.prepare("SELECT id FROM execution_ledger WHERE status='unknown'").all() as Array<{ id: string }>).map(row => this.get(row.id)!); }
   unsettled(): boolean { return !!this.db.prepare("SELECT id FROM execution_ledger WHERE status IN ('accepted','running','unknown') LIMIT 1").get(); }
   registryResult(id: string,value?: import('@remote/protocol').RegistryChangeResult): import('@remote/protocol').RegistryChangeResult | undefined {
@@ -154,7 +165,7 @@ export class ExecutionLedger {
     const row = this.db.prepare('SELECT value FROM analysis_context WHERE context_key=?').get(key) as { value: string } | undefined;
     return row?.value;
   }
-  hasAnalysis():boolean{return !!this.db.prepare("SELECT id FROM execution_ledger WHERE action='analyze' AND status IN ('accepted','running','unknown') LIMIT 1").get();}
+  hasAnalysis():boolean{return !!this.db.prepare("SELECT id FROM execution_ledger WHERE action IN ('analyze','plan','code','verify') AND status IN ('accepted','running','unknown') LIMIT 1").get();}
   clearAnalysisContexts():void{this.assertOwner();this.db.exec('DELETE FROM analysis_context');}
   authState(value?:CodexAuthState):CodexAuthState|undefined{
     this.assertOwner();if(value)this.db.prepare('INSERT OR REPLACE INTO codex_auth_state VALUES(1,?)').run(JSON.stringify(codexAuthStateSchema.parse(value)));

@@ -1,0 +1,10 @@
+import { z } from 'zod';
+export const workflowPath = z.string().min(1).max(180).refine(value => !/[\x00-\x1f\x7f]/.test(value) && !value.startsWith('/') && !value.includes('\\') && !value.includes(':') && !value.split('/').some(part => !part || part==='..' || part==='.') && !/(?:^|\/)(?:\.git|\.env[^/]*|node_modules|uploads|\.codex|\.agents)(?:\/|$)|cookie|credential|secret|\.pem$|\.key$/i.test(value), 'Private/unsafe file path');
+export const proposalSchema = z.object({id:z.string().uuid(),hash:z.string().regex(/^[a-f0-9]{64}$/),baseCommit:z.string().regex(/^[a-f0-9]{40,64}$/),expiresAt:z.string().datetime(),files:z.array(workflowPath).min(1).max(8),summary:z.string().min(1).max(2200)}).strict();
+export const credentialOriginSchema=z.string().url().max(300).refine(value=>{const url=new URL(value);return url.origin===value&&(url.protocol==='https:'||(url.protocol==='http:'&&['127.0.0.1','localhost'].includes(url.hostname)));},'Registered origin required');
+export const credentialMetadataSchema = z.object({id:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/),projectId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/),version:z.string().uuid(),origin:credentialOriginSchema,expiresAt:z.string().datetime()}).strict();
+export const credentialRequestSchema = z.object({id:z.string().uuid(),actorId:z.string().regex(/^[1-9]\d{0,19}$/),action:z.enum(['put','list','delete']),projectId:credentialMetadataSchema.shape.projectId,credentialId:credentialMetadataSchema.shape.id.optional(),origin:credentialOriginSchema.optional(),cookie:z.string().min(1).max(4096).regex(/^[\x20-\x7e]+$/).optional(),expiresAt:z.string().datetime().optional()}).strict();
+export const credentialResultSchema = z.object({id:z.string().uuid(),ok:z.boolean(),code:z.enum(['OK','DISABLED','INVALID','UNAVAILABLE']),credentials:z.array(credentialMetadataSchema).max(20)}).strict();
+export type CredentialRequest = z.infer<typeof credentialRequestSchema>;
+export type CredentialResult = z.infer<typeof credentialResultSchema>;
+export type Proposal = z.infer<typeof proposalSchema>;

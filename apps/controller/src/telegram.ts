@@ -1,3 +1,4 @@
+import type { CredentialService } from './credentials.js';
 import { agentIdSchema, isOwnerPrivateChat } from '@remote/protocol';
 import { Bot,type Context } from 'grammy';
 import type { AgentRegistry } from './agents.js';
@@ -21,13 +22,15 @@ export const telegramCommands = [
   { command: 'restart', description: 'Restart script terdaftar' },
   { command: 'logs', description: 'Log script yang disanitasi' },
   { command: 'projects',description: 'Project terdaftar' },{ command: 'use',description: 'Pilih project aktif' },
+  {command:'fix',description:'Identifikasi dan rencana perbaikan sebelum coding'},
+  {command:'testservice',description:'Uji endpoint terdaftar dengan approval'},
   { command: 'codex',description: 'Investigasi kode/log read-only' },{ command: 'cancel',description: 'Batalkan investigasi Codex' },
   { command: 'cancelvoice',description:'Batalkan transkripsi voice aktif' },
 ];
 
 export function createTelegramBot(token: string, ownerId: number, registry: AgentRegistry,
   usage: Pick<UsageService, 'read'>,
-  options: { defaultAgentId: string; timezone?: string; tasks?: TaskService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[];voice?:VoiceOptions },
+  options: { defaultAgentId: string; timezone?: string; tasks?: TaskService; credentials?:CredentialService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[];voice?:VoiceOptions },
 ) {
   const bot = new Bot(token);
   const recentUpdates = new Set<number>();
@@ -49,7 +52,7 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
     await next();
   });
   bot.command(['start', 'help'], ctx => ctx.reply(
-    'Remote AI Agent\n/agents /status /usage\n/projects /use <project>\n/tasks [task-id]\n/scripts [project/script]\n/run project/script\n/stop project/script\n/restart project/script\n/logs project/script [1-100]\n/codex [project/script] <pertanyaan> atau @codex <pertanyaan>\n/cancel <task-id> — investigasi\n/cancelvoice — batalkan transkripsi\nInstruksi bahasa alami tersedia jika intent AI aktif. Start/stop/restart langsung jika target jelas. Stop/restart API mencakup dependants. Voice tersedia jika modul aktif; edit kode belum aktif.',
+    'Remote AI Agent\n/agents /status /usage\n/projects /use <project>\n/tasks [task-id]\n/scripts [project/script]\n/run project/script\n/stop project/script\n/restart project/script\n/logs project/script [1-100]\n/codex [project/script] <pertanyaan> atau @codex <pertanyaan>\n/fix project/script <masalah> — rencana sebelum coding\n/testservice project/test-id [credential-id] — approval pengujian\n/cancel <task-id> — investigasi\n/cancelvoice — batalkan transkripsi\nInstruksi bahasa alami tersedia jika intent AI aktif. Start/stop/restart langsung jika target jelas. Stop/restart API mencakup dependants. Voice tersedia jika modul aktif; edit kode belum aktif.',
   ));
   bot.command('agents', ctx => {
     const agents = registry.list();

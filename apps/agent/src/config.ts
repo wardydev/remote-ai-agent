@@ -8,6 +8,8 @@ export const agentConfigSchema = z.object({
   AGENT_ID: agentIdSchema,
   AGENT_TOKEN: agentTokenSchema,
   CONTROLLER_URL: controllerUrlSchema,
+  CODING_ENABLED:z.enum(['true','false']).default('false'),
+  SERVICE_TESTING_ENABLED:z.enum(['true','false']).default('false'),
   CODEX_USAGE_ENABLED: z.enum(['true', 'false']).default('true'),
   CODEX_AUTH_ENABLED:z.enum(['true','false']).default('false'),
   CODEX_EXECUTABLE: z.string().min(1).optional(),
@@ -18,6 +20,8 @@ export const agentConfigSchema = z.object({
   SCRIPT_REGISTRY_FILE: z.string().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 }).superRefine((value, ctx) => {
+  if((value.CODING_ENABLED==='true'||value.SERVICE_TESTING_ENABLED==='true')&&value.SCRIPT_CONTROL_ENABLED!=='true')ctx.addIssue({code:'custom',path:['SCRIPT_CONTROL_ENABLED'],message:'Workflow requires persistent script runtime'});
+  if(value.CODING_ENABLED==='true'&&value.CODEX_AUTH_ENABLED!=='true')ctx.addIssue({code:'custom',path:['CODING_ENABLED'],message:'Coding requires coordinated Codex authentication'});
   if (value.CODEX_ANALYSIS_WORKSPACE_DIR && !path.isAbsolute(value.CODEX_ANALYSIS_WORKSPACE_DIR)) ctx.addIssue({code:'custom',path:['CODEX_ANALYSIS_WORKSPACE_DIR'],message:'Absolute workspace directory required'});
   if(value.CODEX_AUTH_ENABLED==='true'&&value.SCRIPT_CONTROL_ENABLED!=='true')ctx.addIssue({code:'custom',path:['CODEX_AUTH_ENABLED'],message:'Script runtime and persistent Agent data are required'});
   if (value.SCRIPT_CONTROL_ENABLED === 'true') for (const key of ['AGENT_DATA_DIR','SCRIPT_REGISTRY_FILE'] as const) {

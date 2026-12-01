@@ -1,0 +1,50 @@
+import { describe,expect,it,vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { needsApproval,payloadHash,type TaskPayload,type Proposal } from '../packages/protocol/src/index.js';
+import { AgentRegistry } from '../apps/controller/src/agents.js';
+import { TaskService } from '../apps/controller/src/tasks.js';
+import type { TaskStore,TaskRecord } from '../apps/controller/src/task-store.js';
+import { CredentialService } from '../apps/controller/src/credentials.js';
+function fixture(){
+ const proposal:Proposal={id:randomUUID(),hash:'b'.repeat(64),baseCommit:'c'.repeat(40),expiresAt:new Date(Date.now()+1800000).toISOString(),summary:'Ubah operator setelah identifikasi; uji hasil penjumlahan',files:['sum.cjs']};
+ const parent:TaskRecord={id:randomUUID(),actorId:'123',agentId:'rdp-01',payload:{action:'plan',projectId:'demo',scriptId:'api',lines:50,configRevision:'a'.repeat(64)},status:'completed',expiresAt:Date.now()+60000,sequence:3,version:2,result:{code:'PLAN_READY',proposal}};
+ const agents=new AgentRegistry();agents.observe('rdp-01',{hostname:'test',platform:'win32',release:'test',uptimeSeconds:1,totalMemoryBytes:1,freeMemoryBytes:1});agents.setCapabilities('rdp-01',['script.control','code.workflow','service.testing']);
+ const registry={configRevision:'a'.repeat(64),projects:[{id:'demo',name:'Demo',analysisEnabled:true,codingEnabled:true,scripts:[{id:'api',type:'long-running'}],serviceTests:[{id:'service-a',name:'Service A',scriptId:'api',method:'GET',url:'http://127.0.0.1:4567/check-a',effect:'Dapat mengubah status database'}]}]};
+ const store={get:vi.fn(async(_id:string,actor:string)=>actor==='123'?parent:undefined),scripts:vi.fn(async()=>registry),create:vi.fn(async(_actor:string,_agent:string,payload:TaskPayload)=>({...parent,id:randomUUID(),payload,status:needsApproval(payload.action)?'awaiting_approval':'queued',approvalId:randomUUID()})),approve:vi.fn()};
+ const send=vi.fn(()=>true);const tasks=new TaskService(store as unknown as TaskStore,agents,'rdp-01','test-secret',send,'123');
+ return{tasks,store,parent,proposal,registry,agents,send};
+}
+describe('plan, coding and test approval orchestration',()=>{
+ it('creates an awaiting-approval coding task with exact plan/hash/owner/revision binding',async()=>{
+  const f=fixture();const task=await f.tasks.prepareWorkflow('123',f.parent.id,'code');expect(task.status).toBe('awaiting_approval');expect(task.payload.approvedPlan).toEqual(f.proposal);expect(f.store.approve).not.toHaveBeenCalled();expect(f.send).not.toHaveBeenCalled();
+  const before=payloadHash(task.payload);expect(payloadHash({...task.payload,approvedPlan:{...f.proposal,summary:'Different repair'}})).not.toBe(before);
+ });
+ it('does not let an unrelated actor, stale registry or expired plan create coding work',async()=>{
+  const f=fixture();await expect(f.tasks.prepareWorkflow('456',f.parent.id,'code')).rejects.toThrow('UNAUTHORIZED');f.registry.configRevision='d'.repeat(64);await expect(f.tasks.prepareWorkflow('123',f.parent.id,'code')).rejects.toThrow('REGISTRY_CHANGED');f.registry.configRevision='a'.repeat(64);f.proposal.expiresAt=new Date(0).toISOString();await expect(f.tasks.prepareWorkflow('123',f.parent.id,'code')).rejects.toThrow('PLAN_UNAVAILABLE');expect(f.store.create).not.toHaveBeenCalled();
+ });
+ it('keeps script control direct while requiring approval for all workflow side effects',()=>{
+  for(const action of ['start','stop','restart','analyze','plan'] as const)expect(needsApproval(action)).toBe(false);
+  for(const action of ['code','verify','service-test','discard'] as const)expect(needsApproval(action)).toBe(true);
+ });
+ it('shows registered test target/effect and binds the credential version without its value',async()=>{
+  const f=fixture();const version=randomUUID();const task=await f.tasks.serviceTest('123','demo','service-a','test-cookie',version,'update-1');expect(task.status).toBe('awaiting_approval');expect(task.payload.testDescription).toContain('Dapat mengubah status database');expect(task.payload.testDescription).toContain('http://127.0.0.1:4567/check-a');expect(task.payload.credentialVersion).toBe(version);expect(task.payload).not.toHaveProperty('cookie');
+ });
+ it('requires explicit Agent capabilities and never submits raw code actions through the generic API',async()=>{
+  const f=fixture();await expect(f.tasks.submit('123','code','demo','api',50,'1')).rejects.toThrow('USE_WORKFLOW_COMMAND');f.agents.setCapabilities('rdp-01',['script.control']);await expect(f.tasks.prepareWorkflow('123',f.parent.id,'code')).rejects.toThrow('WORKFLOW_UNAVAILABLE');expect(f.store.create).not.toHaveBeenCalled();
+ });
+});
+describe('ephemeral credential transport',()=>{
+ it('accepts only the expected project metadata acknowledgement and keeps secrets out of task storage',async()=>{
+  const f=fixture();const credentials=new CredentialService(f.tasks,'123',f.send);const id=randomUUID();const promise=credentials.request({id,action:'put',projectId:'demo',credentialId:'test-cookie',origin:'http://127.0.0.1:4567',cookie:'session=PRIVATE',expiresAt:new Date(Date.now()+60000).toISOString()});
+  await vi.waitFor(()=>expect(f.send).toHaveBeenCalledOnce());credentials.result({id,ok:true,code:'OK',credentials:[{id:'test-cookie',projectId:'demo',version:randomUUID(),origin:'http://127.0.0.1:4567',expiresAt:new Date(Date.now()+60000).toISOString()}]});expect(JSON.stringify(await promise)).not.toContain('PRIVATE');expect(f.store.create).not.toHaveBeenCalled();credentials.close();
+ });
+});
+
+
+describe('workflow redaction boundaries',()=>{
+ it('removes OAuth URL codes, cookie headers and colon-form proxy credentials',async()=>{
+  const {redactText}=await import('../packages/protocol/src/redact.js');
+  const text='https://auth.invalid/callback?code=OAUTH-PRIVATE&state=keep\nCookie: session=COOKIE-PRIVATE; auth=ALSO-PRIVATE\nproxy.example:1234:USER-PRIVATE:PASS-PRIVATE\n{"cookies":"COOKIE-JSON-PRIVATE"}';
+  const result=redactText(text);expect(result).not.toMatch(/OAUTH-PRIVATE|COOKIE-PRIVATE|ALSO-PRIVATE|USER-PRIVATE|PASS-PRIVATE|COOKIE-JSON-PRIVATE/);expect(result).toContain('state=keep');
+ });
+});
