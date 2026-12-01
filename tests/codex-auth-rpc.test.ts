@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CodexAuthRpc } from '../apps/agent/src/codex-auth-rpc.js';
 import { probeCodexModel } from '../apps/agent/src/codex-auth-probe.js';
 
-function fixture(store = 'file') {
+function fixture(store = 'file', diagnostic = false) {
  const identity = { pid: 7123, parentPid: 1, createdAt: 'test-created', executable: process.execPath };
  const child = Object.assign(new EventEmitter(), { pid: identity.pid, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
  const requests: any[] = []; let journaled = false;
@@ -20,8 +20,9 @@ function fixture(store = 'file') {
  child.stdin.on('finish', () => child.emit('close', 0));
  const launch = vi.fn(() => child) as unknown as typeof spawn;
  const inspector = { list: vi.fn(async () => [identity]), stopTree: vi.fn(async () => {}) };
- const rpc = new CodexAuthRpc(process.execPath, inspector, launch);
- return { rpc, child, respond, requests, inspector, launch, journal: () => { journaled = true; } };
+ const errors: string[] = [];
+ const rpc = new CodexAuthRpc(process.execPath, inspector, launch, diagnostic ? { cwd: process.cwd(), onError: text => errors.push(text) } : undefined);
+ return { rpc, child, respond, requests, inspector, launch, errors, journal: () => { journaled = true; } };
 }
 describe('authentication RPC transport without touching credentials', () => {
  it('journals native identity before RPC, preserves credential storage mode, and allows only account calls', async () => {
@@ -30,6 +31,19 @@ describe('authentication RPC transport without touching credentials', () => {
   expect(await f.rpc.request('account/read', { refreshToken: false })).toEqual({ account: null });
   await expect(f.rpc.request('thread/start' as any)).rejects.toMatchObject({ code: 'UNSUPPORTED' });
   expect(f.requests.map(value => value.method)).toEqual(['initialize', 'initialized', 'config/read', 'account/read']);
+  await f.rpc.close();
+ });
+ it('allows only read-only diagnostic RPCs and matches the analysis overrides', async () => {
+  const f = fixture('file', true); await f.rpc.start(f.journal);
+  await expect(f.rpc.request('account/logout')).rejects.toMatchObject({ code: 'UNSUPPORTED' });
+  await expect(f.rpc.inspect('thread/start' as any)).rejects.toMatchObject({ code: 'UNSUPPORTED' });
+  const pending = f.rpc.inspect('windowsSandbox/readiness');
+  const request = f.requests.at(-1); f.respond({ id: request.id, result: { status: 'ready' } });
+  expect(await pending).toEqual({ status: 'ready' });
+  f.child.stderr.write('local-secret'); expect(f.errors).toEqual(['local-secret']);
+  const args = (f.launch as any).mock.calls[0][1];
+  expect(args).toContain('approval_policy="never"'); expect(args).toContain('permissions.remote-analysis.network.enabled=false');
+  expect(f.requests.some(value => /^(account|thread|turn)\//.test(value.method))).toBe(false);
   await f.rpc.close();
  });
  it('rejects unsupported ephemeral credentials before any account mutation', async () => {

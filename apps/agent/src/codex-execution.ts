@@ -23,3 +23,9 @@ export function analysisEnvironment(): NodeJS.ProcessEnv {
   const allowed = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|SYSTEMDRIVE|TEMP|TMP|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|HOME|LANG|TZ|CODEX_HOME)$/i;
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.test(key)));
 }
+
+export function analysisConfigOverrides(environment: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string[] {
+  const args = analysisArguments(undefined, environment, platform); const config: string[] = [];
+  for (let i = 0; i < args.length; i++) if (args[i] === '-c') config.push('-c', args[++i]!);
+  return config;
+}

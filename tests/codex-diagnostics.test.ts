@@ -59,7 +59,8 @@ describe('offline sandbox canary', () => {
       const workspace = path.join(root, 'workspace'); mkdirSync(workspace);
       writeFileSync(path.join(root, 'outside.txt'), 'outside'); writeFileSync(path.join(workspace, 'inside.txt'), 'inside');
       let output = '';
-      try { output = execFileSync(process.execPath, ['-e', sandboxCanaryProgram], { cwd: workspace, encoding: 'utf8', stdio: 'pipe' }); }
+      writeFileSync(path.join(workspace, 'canary.cjs'), sandboxCanaryProgram);
+      try { output = execFileSync(process.execPath, ['canary.cjs'], { cwd: workspace, encoding: 'utf8', stdio: 'pipe' }); }
       catch (error) { output = String((error as { stdout: string }).stdout); }
       expect(readSandboxCanary(output)).toMatchObject({ started: true, completed: true, workspaceRead: true, workspaceWriteDenied: false, outsideReadDenied: false, operations: { workspaceRead: 'OK', workspaceWrite: 'OK', outsideRead: 'OK' } });
       expect(sandboxCanaryPassed(output, existsSync(path.join(workspace, 'write-test.txt')))).toBe(false);

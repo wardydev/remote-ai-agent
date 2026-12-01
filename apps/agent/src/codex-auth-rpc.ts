@@ -3,7 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveCodexExecutable } from './codex-usage.js';
-import { analysisEnvironment } from './codex-execution.js';
+import { analysisConfigOverrides, analysisEnvironment } from './codex-execution.js';
 import { NativeProcessInspector,sameProcess,descendants,type ProcessInspector } from './processes.js';
 import type { ProcessIdentity } from './ledger.js';
 import { classifyAnalysisFailure } from './analysis-diagnostics.js';
@@ -38,13 +38,15 @@ export class CodexAuthRpc implements AuthSession {
  private readonly pending=new Map<number,{resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
  private readonly logins=new Map<string,{success:boolean;error?:unknown}>();private failure?:AuthRpcError;
  private closedPromise?:Promise<void>;
- constructor(private readonly executable?:string,private readonly inspector:ProcessInspector=new NativeProcessInspector(),private readonly launch:typeof spawn=spawn){}
+ constructor(private readonly executable?:string,private readonly inspector:ProcessInspector=new NativeProcessInspector(),private readonly launch:typeof spawn=spawn,
+  private readonly diagnostic?:{cwd:string;onError:(text:string)=>void}){}
  async start(onIdentity:(identity:ProcessIdentity)=>void):Promise<void>{
   let executable:string;try{executable=resolveCodexExecutable(this.executable);}catch{throw new AuthRpcError('UNSUPPORTED');}
-  this.child=this.launch(executable,['app-server','--listen','stdio://'],{shell:false,windowsHide:true,detached:true,cwd:os.homedir(),env:analysisEnvironment(),stdio:['pipe','pipe','pipe']}) as ChildProcessWithoutNullStreams;
+  const args=['app-server','--listen','stdio://',...(this.diagnostic?['--strict-config','-c','approval_policy="never"',...analysisConfigOverrides()]:[])];
+  this.child=this.launch(executable,args,{shell:false,windowsHide:true,detached:true,cwd:this.diagnostic?.cwd??os.homedir(),env:analysisEnvironment(),stdio:['pipe','pipe','pipe']}) as ChildProcessWithoutNullStreams;
   this.closedPromise=new Promise(resolve=>this.child!.once('close',()=>{this.closed=true;this.fail(this.failure??new AuthRpcError('RPC_FAILED'));resolve();}));
   this.child.on('error',()=>this.fail(new AuthRpcError('RPC_FAILED')));this.child.stdin.on('error',()=>this.fail(new AuthRpcError('RPC_FAILED')));
-  this.child.stderr.on('data',(chunk:Buffer)=>{this.bytes+=chunk.length;if(this.bytes>1_048_576)this.fail(new AuthRpcError('RPC_FAILED'));});
+  this.child.stderr.on('data',(chunk:Buffer)=>{this.bytes+=chunk.length;this.diagnostic?.onError(chunk.toString('utf8').slice(0,65536));if(this.bytes>1_048_576)this.fail(new AuthRpcError('RPC_FAILED'));});
   this.child.stdout.on('data',(chunk:Buffer)=>{
    this.bytes+=chunk.length;if(this.bytes>1_048_576){this.fail(new AuthRpcError('RPC_FAILED'));return;}
    this.buffer+=this.decoder.write(chunk);let newline:number;
@@ -63,8 +65,8 @@ export class CodexAuthRpc implements AuthSession {
   this.send({method:'initialized',params:{}});
   const config=await this.request('config/read',{includeLayers:false}) as {config?:{cli_auth_credentials_store?:unknown}};
   const store=config?.config?.cli_auth_credentials_store;
-  if(store!=='file'&&store!=='auto'&&store!=='keyring')throw new AuthRpcError('UNSUPPORTED');
-  this.credentialStore=store;
+  if(store==='file'||store==='auto'||store==='keyring')this.credentialStore=store;
+  else if(!this.diagnostic)throw new AuthRpcError('UNSUPPORTED');
  }
  private receive(message:unknown):void{
   if(!message||typeof message!=='object'||Array.isArray(message))throw new Error();const value=message as Record<string,unknown>;
@@ -77,7 +79,7 @@ export class CodexAuthRpc implements AuthSession {
    }return;
   }
   if(typeof value.id!=='number')return;const pending=this.pending.get(value.id);if(!pending)return;
-  this.pending.delete(value.id);clearTimeout(pending.timer);if(value.error)pending.reject(providerError(value.error));else pending.resolve(value.result);
+  this.pending.delete(value.id);clearTimeout(pending.timer);if(value.error){this.diagnostic?.onError(JSON.stringify(value.error).slice(0,65536));pending.reject(providerError(value.error));}else pending.resolve(value.result);
  }
  private send(value:unknown):void{if(this.closed||this.failure||!this.child||this.child.stdin.destroyed)throw this.failure??new AuthRpcError('RPC_FAILED');this.child.stdin.write(JSON.stringify(value)+'\n');}
  private call(method:string,params?:unknown):Promise<unknown>{
@@ -86,8 +88,13 @@ export class CodexAuthRpc implements AuthSession {
   return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.pending.delete(id);reject(new AuthRpcError('NETWORK'));},15000);this.pending.set(id,{resolve,reject,timer});try{this.send({id,method,...(params===undefined?{}:{params})});}catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}});
  }
  request(method:Parameters<AuthSession['request']>[0],params?:unknown):Promise<unknown>{
+  if(this.diagnostic&&method!=='config/read')return Promise.reject(new AuthRpcError('UNSUPPORTED'));
   if(!['account/read','account/login/start','account/login/cancel','account/logout','account/rateLimits/read','config/read'].includes(method))return Promise.reject(new AuthRpcError('UNSUPPORTED'));
   return this.call(method,params);
+ }
+ inspect(method:'config/read'|'configRequirements/read'|'windowsSandbox/readiness'):Promise<unknown>{
+  if(!this.diagnostic||!['config/read','configRequirements/read','windowsSandbox/readiness'].includes(method))return Promise.reject(new AuthRpcError('UNSUPPORTED'));
+  return this.call(method,method==='config/read'?{includeLayers:false}:undefined);
  }
  async waitLogin(id:string,signal:AbortSignal,deadline:number):Promise<void>{
   while(Date.now()<deadline){if(signal.aborted)throw new AuthRpcError('CANCELLED');if(this.failure)throw this.failure;if(this.closed)throw new AuthRpcError('INTERRUPTED');

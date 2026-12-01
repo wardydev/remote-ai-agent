@@ -24,6 +24,7 @@ export function sandboxDiagnostic(options: { stage: SandboxCheckStage; stdout?: 
   else if (/error:.*(?:unexpected argument|required arguments|invalid value)|usage:\s*(?:codex|sandbox)/i.test(text)) reason = 'CLI_ARGUMENTS_REJECTED';
   else if (/SyntaxError:|\bReferenceError:|Cannot find module|bad option:.*(?:-e|--eval)/i.test(text)) reason = 'NODE_PROGRAM_ERROR';
   else if (/system cannot find (?:the )?(?:file|path)|not recognized as.*command|CreateProcess.*(?:failed|error)|filename, directory name, or volume label syntax is incorrect/i.test(text)) reason = 'COMMAND_START_FAILED';
+  else if (['PROCESS_EXIT','NO_REPORT'].includes(reason) && /windows sandbox failed:/i.test(text)) reason = 'WINDOWS_SANDBOX_LAUNCH_FAILED';
   if (options.stage !== 'SANDBOX_COMMAND') reason = options.stage === 'CONFIGURATION' ? 'CONFIGURATION' : options.stage === 'FIXTURE_PREPARATION' ? 'FIXTURE_PREPARATION_FAILED' : options.stage === 'CLEANUP' ? 'CLEANUP_FAILED' : 'EXECUTABLE_NOT_FOUND';
   else if (passed) reason = 'OK';
   else if (canary.completed && !sandboxCanaryPassed(stdout, options.wroteFile === true)) reason = 'BOUNDARY_CHECK_FAILED';
