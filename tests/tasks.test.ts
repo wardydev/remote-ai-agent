@@ -4,7 +4,7 @@ import type { Pool } from 'mysql2/promise';
 import { AgentRegistry } from '../apps/controller/src/agents.js';
 import { TaskService } from '../apps/controller/src/tasks.js';
 import { MySqlTaskStore, type TaskRecord, type TaskStore } from '../apps/controller/src/task-store.js';
-import type { ScriptTask, TaskPayload } from '../packages/protocol/src/index.js';
+import { payloadHash, type ScriptTask, type TaskPayload } from '../packages/protocol/src/index.js';
 
 const payload: TaskPayload = { action: 'start',projectId: 'poc',scriptId: 'dummy',configRevision: 'a'.repeat(64),lines: 50 };
 const metrics = { hostname: 'test',platform: 'win32',release: 'test',uptimeSeconds: 1,totalMemoryBytes: 1,freeMemoryBytes: 1 };
@@ -83,12 +83,28 @@ describe('MySQL transaction boundaries without a live server', () => {
     expect(f.connection.commit).not.toHaveBeenCalled();
   });
   it('locks an approval and rejects the wrong actor or a replay before updating the task', async () => {
-    const f = fixture(() => [[{ actor_id: '456',status: 'pending' }]]);
+    const f = fixture(sql => sql.startsWith('SELECT t.agent_id')?[[{agent_id:'rdp-01'}]]: [[{ actor_id: '456',status: 'pending' }]]);
     expect(await f.store.approve(randomUUID(),'123',true)).toBeUndefined();
-    expect(f.execute.mock.calls[0]?.[0]).toContain('FOR UPDATE');
+    expect(f.execute.mock.calls.find(([sql])=>sql.includes('FROM raa_approvals WHERE'))?.[0]).toContain('FOR UPDATE');
+    expect(f.execute.mock.calls.findIndex(([sql])=>sql.includes('FROM raa_agents'))).toBeLessThan(f.execute.mock.calls.findIndex(([sql])=>sql.includes('FROM raa_approvals WHERE')));
     expect(f.execute.mock.calls.some(([sql]) => sql.startsWith('UPDATE'))).toBe(false);
-    const consumed = fixture(() => [[{ actor_id: '123',status: 'consumed' }]]);
+    const consumed = fixture(sql=>sql.startsWith('SELECT t.agent_id')?[[{agent_id:'rdp-01'}]]:[[{ actor_id: '123',status: 'consumed' }]]);
     expect(await consumed.store.approve(randomUUID(),'123',true)).toBeUndefined();
+  });
+  it('holds plans and pending coding atomically while requesting cancellation of active coding',async()=>{
+    const rows=[{...dbRow('completed'),id:'plan',action:'plan'},{...dbRow('awaiting_approval'),id:'pending',action:'code'},{...dbRow('queued'),id:'queued',action:'code'},{...dbRow('running'),id:'active',action:'code'}];
+    const f=fixture(sql=>sql.includes("action IN ('plan','code')")?[rows]:[[]]);
+    expect(await f.store.holdCoding('123','rdp-01')).toBe(4);
+    const updates=f.execute.mock.calls.filter(([sql])=>sql.startsWith('UPDATE raa_tasks'));
+    expect(updates.map(([,args])=>[args?.[0],args?.[2]])).toEqual([['completed','plan'],['cancelled','pending'],['cancelled','queued'],['running','active']]);
+    expect(f.execute.mock.calls.some(([sql])=>/UPDATE raa_(?:scripts|agents|projects)/.test(sql))).toBe(false);expect(f.connection.commit).toHaveBeenCalledOnce();
+  });
+  it('cannot queue an old coding approval after its parent was held, even with an intact payload hash',async()=>{
+    const proposal={id:randomUUID(),hash:'b'.repeat(64),baseCommit:'c'.repeat(40),expiresAt:new Date(Date.now()+1800000).toISOString(),files:['sum.cjs'],summary:'Repair sum'};
+    const code:TaskPayload={...payload,action:'code',approvedPlan:proposal,proposalId:proposal.id,proposalHash:proposal.hash};
+    const f=fixture(sql=>sql.startsWith('SELECT t.agent_id')?[[{agent_id:'rdp-01'}]]:sql.includes('FROM raa_approvals WHERE')?[[{id:'approval',task_id:example.id,actor_id:'123',status:'pending',payload_hash:payloadHash(code),expires_at:Date.now()+60000}]]:sql.includes('SELECT * FROM raa_tasks WHERE id=')?[[{...dbRow('awaiting_approval'),payload_json:code}]]:sql.includes('SELECT config_revision')?[[{config_revision:payload.configRevision}]]:sql.includes('SELECT cancel_requested,status')?[[{cancel_requested:1,status:'completed'}]]:[[]]);
+    expect((await f.store.approve('approval','123',true))?.status).toBe('cancelled');
+    expect(f.execute.mock.calls.find(([sql])=>sql.startsWith('UPDATE raa_tasks'))?.[1]?.[0]).toBe('cancelled');
   });
   it('persists late events without changing terminal task outcomes', async () => {
     const f = fixture(sql => sql.includes('SELECT * FROM raa_tasks') ? [[dbRow('completed')]] : [[]]);

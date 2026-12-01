@@ -12,7 +12,7 @@ function fixture(intent?: IntentProvider) {
   const task: TaskRecord = { id: randomUUID(),actorId: '123',agentId: 'rdp-01',status: 'queued',sequence: 0,version: 1,
     expiresAt: Date.now()+120_000,approvalId: randomUUID(),payload: { action: 'stop',projectId: 'poc',scriptId: 'dummy',configRevision: 'a'.repeat(64),lines: 50 } };
   const service = { agentId: 'rdp-01',online: vi.fn(() => true),submit: vi.fn(async () => task),approve: vi.fn(async () => ({ ...task,status: 'queued' })),
-    store: { notifyTarget: vi.fn(async () => {}),list: vi.fn(async () => [task]),get: vi.fn(async () => task),scripts: vi.fn(async () => ({ configRevision: 'a'.repeat(64),projects: [{ id: 'bot-check',name: 'Bot',analysisEnabled: true,scripts: [{ id: 'api',role: 'api',type: 'long-running' },{ id: 'bot-login',role: 'bot-login',type: 'long-running' }] }] })),cancel: vi.fn(async () => true),useProject: vi.fn(async () => {}) } };
+    holdCoding:vi.fn(async()=>1),approveCoding:vi.fn(async()=>({...task,status:'queued'})),store: { notifyTarget: vi.fn(async () => {}),list: vi.fn(async () => [task]),get: vi.fn(async () => task),scripts: vi.fn(async () => ({ configRevision: 'a'.repeat(64),projects: [{ id: 'bot-check',name: 'Bot',analysisEnabled: true,scripts: [{ id: 'api',role: 'api',type: 'long-running' },{ id: 'bot-login',role: 'bot-login',type: 'long-running' }] }] })),cancel: vi.fn(async () => true),useProject: vi.fn(async () => {}) } };
   const bot = createTelegramBot('123456:fake-token',123,new AgentRegistry(),{ read: vi.fn() },{ defaultAgentId: 'rdp-01',defaultProjectId: 'bot-check',intent,tasks: service as unknown as TaskService });
   bot.botInfo = { id: 999,is_bot: true,first_name: 'Test',username: 'test_bot',can_join_groups: false,can_read_all_group_messages: false,
     supports_inline_queries: false,supports_guest_queries: false,needs_inline_query_location: false,can_connect_to_business: false,has_main_web_app: false,
@@ -42,6 +42,17 @@ function sequence(f: ReturnType<typeof fixture>) {
   };
 }
 describe('task Telegram commands with fake delivery', () => {
+  it('routes explicit gas koding to the approved workflow without intent or a generic shell command',async()=>{
+    const intent={classify:vi.fn()};const f=fixture(intent as unknown as IntentProvider);const send=sequence(f);
+    await send('GAS KODING');expect(f.service.approveCoding).toHaveBeenCalledWith('123','bot-check',expect.any(String),undefined,undefined);expect(intent.classify).not.toHaveBeenCalled();expect(f.service.submit).not.toHaveBeenCalled();
+  });
+  it.each(['jangan koding dulu','jangan gas koding','gas koding?','kalau saya bilang gas koding nanti'])('does not approve hypothetical, negated or interrogative consent: %s',async text=>{
+    const f=fixture();await sequence(f)(text);expect(f.service.approveCoding).not.toHaveBeenCalled();
+    if(text==='jangan koding dulu')expect(f.service.holdCoding).toHaveBeenCalledWith('123');
+  });
+  it('blocks old coding context and still plans a concrete issue in a read-only request',async()=>{
+    const f=fixture();await sequence(f)('coba perbaiki timeout service api, jangan koding dulu');expect(f.service.holdCoding).toHaveBeenCalledOnce();expect(f.service.approveCoding).not.toHaveBeenCalled();expect(f.service.submit).toHaveBeenCalledWith('123','plan','bot-check','api',50,expect.any(Number),expect.stringContaining('timeout'));
+  });
   it('queues stop immediately and stores the delivery target', async () => {
     const f = fixture(); await f.bot.handleUpdate(f.message('/stop poc/dummy'));
     expect(f.service.submit).toHaveBeenCalledWith('123','stop','poc','dummy',50,500);

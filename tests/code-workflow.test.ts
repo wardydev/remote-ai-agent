@@ -11,7 +11,7 @@ import { ScriptRegistry } from '../apps/agent/src/script-registry.js';
 import type { CodexAnalysis } from '../apps/agent/src/analysis.js';
 const cleanups:Array<()=>void>=[];
 afterEach(()=>{for(const cleanup of cleanups.splice(0))cleanup();});
-function fixture(){
+function fixture(automatic=false){
  const root=mkdtempSync(path.join(os.tmpdir(),'coding-workflow-'));const project=path.join(root,'project');const data=path.join(root,'private');mkdirSync(project);mkdirSync(data);
  const git=(...args:string[])=>execFileSync('git',['-c','core.hooksPath='+data,'-c','core.fsmonitor=false',...args],{cwd:project,env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:os.devNull},encoding:'utf8',stdio:'pipe'});
  git('init','--quiet');git('config','user.email','fixture@example.invalid');git('config','user.name','Fixture');
@@ -19,7 +19,7 @@ function fixture(){
  writeFileSync(path.join(project,'sum.cjs'),old);writeFileSync(path.join(project,'sum.test.cjs'),"const assert=require('node:assert/strict');assert.equal(require('./sum.cjs').add(2,3),5);\n");
  // A tracked private file must never be checked out into the coding worktree.
  writeFileSync(path.join(project,'.env'),'PRODUCTION_SECRET=DO_NOT_COPY\n');git('add','.');git('commit','--quiet','--no-gpg-sign','-m','fixture');
- const registry=new ScriptRegistry('unused',{configRevision:1,allowedExecutables:[process.execPath],projects:[{id:'demo',name:'Demo',path:project,analysis:{enabled:true,sourceFiles:['sum.cjs','sum.test.cjs']},coding:{enabled:true,files:['sum.cjs'],verify:{executable:process.execPath,args:['sum.test.cjs']}},scripts:[{id:'worker',executable:process.execPath,args:['sum.cjs'],workingDirectory:project,type:'long-running'}]}]});
+ const registry=new ScriptRegistry('unused',{configRevision:1,allowedExecutables:[process.execPath],projects:[{id:'demo',name:'Demo',path:project,analysis:{enabled:true,...(automatic?{}:{sourceFiles:['sum.cjs','sum.test.cjs']})},...(automatic?{}:{coding:{enabled:true,files:['sum.cjs'],verify:{executable:process.execPath,args:['sum.test.cjs']}}}),scripts:[{id:'worker',executable:process.execPath,args:['sum.cjs'],workingDirectory:project,type:'long-running'}]}]});
  const ledger=new ExecutionLedger(':memory:');cleanups.push(()=>{ledger.close();rmSync(root,{recursive:true,force:true});});
  const model=vi.fn(async(task:ScriptTask,options:{complete:(raw:string)=>Promise<TaskResult>})=>options.complete(JSON.stringify(task.payload.action==='plan'?{diagnosis:'Penjumlahan menggunakan pengurangan',strategy:'Ubah operator dan uji 2+3',files:['sum.cjs']}:{summary:'Operator penjumlahan diperbaiki',files:[{path:'sum.cjs',content:edited}]})));
  const runner=vi.fn(async(_exe:string,args:string[],cwd:string)=>{expect(args).toContain('sandbox');expect(args).toContain('permissions.remote-analysis.network.enabled=false');expect(existsSync(path.join(cwd,'.env'))).toBe(false);expect(readFileSync(path.join(cwd,'sum.cjs'),'utf8')).toBe(edited);return{exitCode:0,output:'PASS 2+3=5'};});
@@ -37,6 +37,14 @@ describe('approved code workflow with real isolated Git worktrees',()=>{
   const artifact=f.ledger.workflow('artifact:'+plan.proposal!.id);expect(readFileSync(path.join(artifact.workspace,'sum.cjs'),'utf8')).toBe(f.edited);expect(existsSync(path.join(artifact.workspace,'.env'))).toBe(false);
   expect(readFileSync(path.join(f.project,'sum.cjs'),'utf8')).toBe(f.old);expect(f.git('status','--porcelain')).toBe('');
   const verified=await f.workflow.run(f.task('verify',plan.proposal));expect(verified).toMatchObject({code:'VERIFY_COMPLETED',exitCode:0});expect(f.runner).toHaveBeenCalledOnce();
+ });
+ it('discovers project source and a syntax check without coding.files, verify or analysis.sourceFiles',async()=>{
+  const f=fixture(true);const plan=await f.workflow.run(f.task('plan'));
+  expect(plan.code).toBe('PLAN_READY');expect(plan.proposal?.verification).toEqual({executable:process.execPath,args:['--check','sum.cjs']});
+  expect(JSON.stringify(f.model.mock.calls[0])).not.toContain('DO_NOT_COPY');
+  expect((await f.workflow.run(f.task('code',plan.proposal))).code).toBe('CODE_READY');
+  expect((await f.workflow.run(f.task('verify',plan.proposal))).code).toBe('VERIFY_COMPLETED');
+  expect(readFileSync(path.join(f.project,'sum.cjs'),'utf8')).toBe(f.old);
  });
  it('refuses missing approval, changed approval payload, stale source, and another actor',async()=>{
   const f=fixture();const plan=await f.workflow.run(f.task('plan'));const unsigned=f.task('code',plan.proposal);delete unsigned.approval;expect(validApproval(unsigned,'a'.repeat(40))).toBe(false);expect((await f.workflow.run(unsigned)).code).toBe('WORKFLOW_FAILED');

@@ -8,6 +8,7 @@ export function formatTask(task: TaskRecord): string {
   return [`Task ${task.id}`, `${task.agentId} / ${task.payload.projectId}/${task.payload.scriptId}`,
     `Action: ${task.payload.action}`, `Status: ${task.status}`, `Berlaku sampai: ${new Date(task.expiresAt).toISOString()}`,
     ...(task.payload.plan ? [`Urutan stop: ${task.payload.plan.join(' → ')}`, ...(task.payload.action === 'restart' && task.payload.plan.length > 1 ? ['Start kembali: '+task.payload.scriptId+' saja.'] : [])] : []),
+    ...(task.cancelRequested&&task.payload.action==='plan'?['Rencana diblokir oleh permintaan analisis saja. Buat rencana baru sebelum coding.']:[]),
     ...(task.cancelRequested && !['cancelled','completed','failed'].includes(task.status) ? ['Pembatalan diminta; menunggu verifikasi Agent.'] : []),
     ...(task.status === 'awaiting_approval' ? [`Revisi: ${task.payload.configRevision.slice(0,12)}`, 'Approval single-use; tidak mengeksekusi tanpa persetujuan.'] : []),
     ...(task.status==='unknown'&&!task.result?[task.sequence===0?'Diagnostik: NO_AGENT_EVENT. Belum ada event penerimaan/hasil Agent yang tercatat untuk task ini.':'Diagnostik: RESULT_PENDING. Hasil akhir Agent belum tercatat.','Task tidak diulang otomatis. Agent online hanya membuktikan koneksi; periksa versi/build dan log Agent.']:[]),
@@ -46,18 +47,41 @@ export class TaskService {
     return this.store.create(actorId,this.agentId,payload,`telegram:${actorId}:${input?.voiceMessageId ? "voice:"+input.voiceMessageId : updateId}`);
   }
   capability(name:string):boolean{return !!this.agents.list().find(agent=>agent.id===this.agentId&&agent.online&&agent.capabilities?.includes(name as any));}
-  async prepareWorkflow(actor:string,parentId:string,action:'code'|'verify'|'discard',requestId?:string):Promise<TaskRecord>{
+  async prepareWorkflow(actor:string,parentId:string,action:'code'|'verify'|'discard',requestId?:string,input?:TaskInput):Promise<TaskRecord>{
     if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');
     if(!this.online()||!this.capability('code.workflow'))throw new Error('WORKFLOW_UNAVAILABLE');
     if(action!=='discard'&&this.authGuard&&!await this.authGuard())throw new Error('CODEX_BUSY');
     const parent=await this.store.get(parentId,actor);const proposal=action==='code'?parent?.result?.proposal:parent?.payload.approvedPlan;
-    if(!parent||parent.status!=='completed'||!proposal||(action==='code'?parent.result?.code!=='PLAN_READY':parent.result?.code!=='CODE_READY')||(action==='code'&&Date.parse(proposal.expiresAt)<=Date.now()))throw new Error('PLAN_UNAVAILABLE');
+    if(!parent||parent.cancelRequested||parent.status!=='completed'||!proposal||(action==='code'?parent.result?.code!=='PLAN_READY':parent.result?.code!=='CODE_READY')||(action==='code'&&Date.parse(proposal.expiresAt)<=Date.now()))throw new Error('PLAN_UNAVAILABLE');
     const registry=await this.store.scripts(this.agentId);if(parent.agentId!==this.agentId||registry?.configRevision!==parent.payload.configRevision)throw new Error('REGISTRY_CHANGED');
     const project=registry!.projects.find(project=>project.id===parent.payload.projectId);
-    if(action==='verify'&&!project?.verifyCommand)throw new Error('VERIFY_UNAVAILABLE');
-    const payload=taskPayloadSchema.parse({testDescription:action==='verify'?'Verifikasi: '+project!.verifyCommand:action==='discard'?'Buang worktree terpisah hasil coding ini. Project aktif tidak diubah.':undefined,action,projectId:parent.payload.projectId,scriptId:parent.payload.scriptId,configRevision:parent.payload.configRevision,proposalId:proposal.id,proposalHash:proposal.hash,approvedPlan:proposal});
+    if(action==='verify'&&!project?.verifyCommand&&!proposal.verification)throw new Error('VERIFY_UNAVAILABLE');
+    const payload=taskPayloadSchema.parse({...input,testDescription:action==='verify'?'Verifikasi: '+(proposal.verification?JSON.stringify(proposal.verification):project!.verifyCommand):action==='discard'?'Buang worktree terpisah hasil coding ini. Project aktif tidak diubah.':undefined,action,projectId:parent.payload.projectId,scriptId:parent.payload.scriptId,configRevision:parent.payload.configRevision,proposalId:proposal.id,proposalHash:proposal.hash,approvedPlan:proposal});
     if(Buffer.byteLength(JSON.stringify(payload))>MAX_PAYLOAD_BYTES-1024)throw new Error('WORKFLOW_PAYLOAD_TOO_LARGE');
     return this.store.create(actor,this.agentId,payload,`workflow:${action}:${parent.id}${action==='code'?'':':'+(requestId??randomUUID())}`);
+  }
+  async holdCoding(actor:string):Promise<number>{
+    if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');
+    if(!this.store.holdCoding)throw new Error('CONTEXT_UNAVAILABLE');
+    return this.store.holdCoding(actor,this.agentId);
+  }
+  async approveCoding(actor:string,projectId:string,requestId:string,reference?:string,input?:TaskInput):Promise<TaskRecord|undefined>{
+    if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');
+    let parent:TaskRecord|undefined;
+    if(reference){
+      const selected=await this.store.get(reference,actor);
+      if(selected?.agentId!==this.agentId||selected.payload.projectId!==projectId||selected.cancelRequested||(selected.payload.approvedPlan&&Date.parse(selected.payload.approvedPlan.expiresAt)<=Date.now()))throw new Error('PLAN_UNAVAILABLE');
+      if(selected.payload.action==='code'&&selected.status==='awaiting_approval'&&selected.approvalId)return this.approve(selected.approvalId,actor,true);
+      parent=selected;
+    }else{
+      if(!this.store.codingPlans)throw new Error('CONTEXT_UNAVAILABLE');
+      const plans=await this.store.codingPlans(actor,this.agentId,projectId);
+      if(plans.length!==1)throw new Error(plans.length?'AMBIGUOUS_PLAN':'PLAN_UNAVAILABLE');parent=plans[0];
+    }
+    if(parent?.payload.action==='code'&&parent.status==='awaiting_approval'&&parent.approvalId)return this.approve(parent.approvalId,actor,true);
+    const task=await this.prepareWorkflow(actor,parent!.id,'code',requestId,input);
+    if(task.status!=='awaiting_approval'||!task.approvalId)return task;
+    return this.approve(task.approvalId,actor,true);
   }
   async serviceTest(actor:string,projectId:string,testId:string,credentialId:string|undefined,credentialVersion:string|undefined,requestId:string,input?:TaskInput):Promise<TaskRecord>{
     if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');

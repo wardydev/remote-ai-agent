@@ -11,24 +11,20 @@ import { descendants, NativeProcessInspector, sameProcess, type ProcessInspector
 import { resolveCodexExecutable } from './codex-usage.js';
 import { analysisFailure } from './analysis-diagnostics.js';
 
+import { projectInventory, selectSource } from './project-source.js';
 import { analysisWorkspaceRoot } from './analysis-paths.js';
 import { secureDiagnosticDirectory } from './private-diagnostics.js';
 import { analysisArguments, analysisEnvironment } from './codex-execution.js';
 export { analysisArguments, analysisEnvironment } from './codex-execution.js';
 
-export function sourceEvidence(registry: ScriptRegistry,projectId: string,secrets: string[]): { files: Record<string,string>; hash: string } {
+export function sourceEvidence(registry: ScriptRegistry,projectId: string,secrets: string[],question = ''): { files: Record<string,string>; hash: string } {
   const project = registry.project(projectId);
   if (!project?.analysis?.enabled) throw new Error('Analysis disabled');
-  const files: Record<string,string> = {}; let total = 0;
-  for (const relative of project.analysis.sourceFiles) {
-    const absolute = realpathSync(path.join(project.path,relative));
-    const resolved = path.relative(project.path,absolute);
-    if (resolved.startsWith('..'+path.sep) || resolved === '..' || path.isAbsolute(resolved)) throw new Error('Source escapes project');
-    const stat = statSync(absolute);
-    if (!stat.isFile() || stat.size > 48*1024 || total+stat.size > 128*1024) throw new Error('Source evidence too large');
-    total += stat.size;
-    files[relative] = redactText(readFileSync(absolute,'utf8'),secrets);
+  for(const file of project.analysis.sourceFiles){
+    const absolute=realpathSync(path.join(project.path,file));const relative=path.relative(project.path,absolute);
+    if(relative.startsWith('..'+path.sep)||relative==='..'||path.isAbsolute(relative))throw new Error('Source escapes project');
   }
+  const files = project.coding?.files ? selectSource(project.path,project.analysis.sourceFiles,'',[],secrets) : selectSource(project.path,projectInventory(project.path),question,project.analysis.sourceFiles,secrets);
   if (!Object.keys(files).length) throw new Error('No source evidence');
   return { files,hash: createHash('sha256').update(JSON.stringify(files)).digest('hex') };
 }
@@ -92,7 +88,7 @@ export class CodexAnalysis {
     if (this.cancelled.has(task.id)) { this.active = undefined; this.cancelled.delete(task.id); return { code: 'ANALYSIS_CANCELLED' }; }
     let directory: string | undefined;
     try {
-      const evidence = sourceEvidence(this.registry,project.id,this.secrets);
+      const evidence = sourceEvidence(this.registry,project.id,this.secrets,task.payload.prompt??'');
       const auth=this.authContext?.();
       const contextKey = `${auth?auth.generation+':':''}${task.actorId}:${project.id}/${task.payload.scriptId}`;
       const previous = this.ledger.analysisContext(contextKey);

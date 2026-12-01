@@ -22,8 +22,10 @@ export function startAgent(config: AgentConfig, options: {
   const logger = pino({ level: config.LOG_LEVEL });
   let activeUsage:AbortController|undefined;const usageChildren=new Set<ChildProcessWithoutNullStreams>();
   async function quiesceUsage():Promise<boolean>{activeUsage?.abort();const deadline=Date.now()+2500;while((activeUsage||usageChildren.size)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));return !activeUsage&&!usageChildren.size;}
+  const codingEnabled = config.CODING_ENABLED==='true'||(config.CODING_ENABLED==='auto'&&config.CODEX_AUTH_ENABLED==='true'&&config.SCRIPT_CONTROL_ENABLED==='true');
+  const testingEnabled = config.SERVICE_TESTING_ENABLED==='true'||(config.SERVICE_TESTING_ENABLED==='auto'&&config.SCRIPT_CONTROL_ENABLED==='true');
   const tasks = config.SCRIPT_CONTROL_ENABLED === 'true'
-    ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE,{enabled:config.CODEX_AUTH_ENABLED==='true',quiesceUsage,codingEnabled:config.CODING_ENABLED==='true',testingEnabled:config.SERVICE_TESTING_ENABLED==='true'}) : undefined;
+    ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE,{enabled:config.CODEX_AUTH_ENABLED==='true',quiesceUsage,codingEnabled:codingEnabled,testingEnabled:testingEnabled}) : undefined;
   let stopped = false;
   let failures = 0;
   let socket: WebSocket | undefined;
@@ -73,7 +75,7 @@ export function startAgent(config: AgentConfig, options: {
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(config.CODING_ENABLED==='true'?['code.workflow']:[]),...(config.SERVICE_TESTING_ENABLED==='true'?['service.testing']:[])] : [])] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));
@@ -90,7 +92,7 @@ export function startAgent(config: AgentConfig, options: {
       }
       const event = parsed.data;
       if(event.type==='credential.request'){
-        if(!registered||!tasks||config.SERVICE_TESTING_ENABLED!=='true')return;
+        if(!registered||!tasks||!testingEnabled)return;
         const payload=event.payload;
         void (tasks.registry.project(payload.projectId)?tasks.vault.handle(payload):Promise.reject(new Error('INVALID'))).catch(()=>({id:payload.id,ok:false,code:'UNAVAILABLE',credentials:[]})).then(result=>{
           if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'credential.result',payload:result}));

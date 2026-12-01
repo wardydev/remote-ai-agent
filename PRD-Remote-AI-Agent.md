@@ -246,7 +246,7 @@ Agent memanggil CLI melalui argument array, bukan shell interpolation; parse JSO
 
 ### 7.3 Coding follow-up
 
-Owner meminta perbaikan → resolve session → approval workspace-write → create isolated Git worktree → Codex edit/test → collect diff dan test evidence → report. Jika workspace/sandbox berbeda dari sesi lama, buat sesi baru dengan ringkasan yang sudah disanitasi. Tidak ada automatic commit/push/deploy ke production. Tests menggunakan environment terisolasi, bukan production endpoints secara default.
+Owner meminta perbaikan → discovery source publik dalam project terdaftar → identifikasi masalah dan strategi read-only → consent owner pada rencana tertentu → isolated Git worktree → kandidat perubahan tervalidasi → review diff → approval pengujian → report. Tidak wajib konfigurasi per-file/per-command untuk alur dasar; Agent menemukan source dan command pemeriksaan yang didukung. `gas koding` hanya menyetujui tepat satu rencana aktif owner/project atau rencana yang direferensikan. Jika ambigu, minta pilihan; jawaban umum/hipotetis/negasi tidak mengotorisasi coding. `jangan koding dulu` membatalkan approval belum berjalan, memblokir rencana lama secara persisten, dan meminta pembatalan coding aktif tanpa rollback otomatis. Source privat dan path keluar project dikecualikan; scope dan command terlihat sebelum approval. Jika workspace/sandbox berbeda dari sesi lama, buat sesi baru dengan ringkasan yang sudah disanitasi. Tidak ada automatic commit/push/deploy ke production. Tests menggunakan environment terisolasi, bukan production endpoints secara default.
 
 ## 8. Project and script registry
 

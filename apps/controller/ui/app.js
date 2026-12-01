@@ -145,8 +145,8 @@ function renderTaskBody(task) { let body = $('task-body'); if (!body) {
 }
 else if (task.status !== 'awaiting_approval') {
     body.append(el('p', { class: 'muted' }, ['queued', 'dispatched', 'accepted', 'running'].includes(task.status) ? 'Task sedang diproses. Panel ini diperbarui otomatis.' : 'Tidak ada laporan tambahan.'));
-} if(task.status==='completed'&&task.result?.code==='CODE_READY'){body.append(button('Tinjau Buang Worktree',async()=>{try{openTask(await post('workflows/'+task.id,{action:'discard',requestId:crypto.randomUUID()}));}catch(error){toast(error.message);}},'danger','close'));}
-if(task.status==='completed'&&['PLAN_READY','CODE_READY'].includes(task.result?.code)){body.append(button(task.result.code==='PLAN_READY'?'Tinjau Approval Coding':'Siapkan Pengujian Worktree',async()=>{try{const next=await post('workflows/'+task.id,{action:task.result.code==='PLAN_READY'?'code':'verify',requestId:crypto.randomUUID()});openTask(next);await refresh();}catch(error){toast(error.message);}},'primary','check'));}
+} if(!task.cancelRequested&&task.status==='completed'&&task.result?.code==='CODE_READY'){body.append(button('Tinjau Buang Worktree',async()=>{try{openTask(await post('workflows/'+task.id,{action:'discard',requestId:crypto.randomUUID()}));}catch(error){toast(error.message);}},'danger','close'));}
+if(!task.cancelRequested&&task.status==='completed'&&['PLAN_READY','CODE_READY'].includes(task.result?.code)){body.append(button(task.result.code==='PLAN_READY'?'Tinjau Approval Coding':'Siapkan Pengujian Worktree',async()=>{try{const next=await post('workflows/'+task.id,{action:task.result.code==='PLAN_READY'?'code':'verify',requestId:crypto.randomUUID()});openTask(next);await refresh();}catch(error){toast(error.message);}},'primary','check'));}
 if (['analyze','plan','code'].includes(task.payload.action) && !['completed', 'failed', 'cancelled', 'expired'].includes(task.status)) {
     body.append(button('Minta pembatalan', async () => { try {
         await post('cancel/' + task.id);
@@ -356,7 +356,7 @@ async function authOperation(action,confirmed=false){
 }
 
 function openWorkflowPanel() {
- drawer={kind:'workflow'};openPanel('PERBAIKAN & UJI','Rencana dahulu, coding setelah disetujui.','Cookie disimpan privat di Agent dan terikat origin endpoint. Project aktif tidak otomatis diubah.');
+ drawer={kind:'workflow'};openPanel('PERBAIKAN & UJI','Source project ditemukan otomatis. Rencana dahulu, coding setelah disetujui.','Cookie disimpan privat di Agent dan terikat origin endpoint. Project aktif tidak otomatis diubah.');
  const body=el('div',{class:'panel-body workflow-form'});$('panel').append(body);
  const project=el('select',{'aria-label':'Project'},...(state.registry?.projects??[]).map(item=>el('option',{value:item.id},item.name)));
  const script=el('select',{'aria-label':'Script'}),test=el('select',{'aria-label':'Pengujian service'}),credential=el('select',{'aria-label':'Credential'},el('option',{value:''},'Tanpa cookie'));
@@ -375,5 +375,5 @@ function openWorkflowPanel() {
  const run=button('Tinjau Pengujian Service',()=>wrap(async()=>{const [id,version]=credential.value.split('|');const task=await post('service-tests',{requestId:crypto.randomUUID(),projectId:project.value,testId:test.value,...(id?{credentialId:id,credentialVersion:version}:{})});openTask(task);await refresh();},run),'primary','play');
  body.append(el('label',{},'Project',project),el('h3',{},'Perbaikan kode'),el('label',{},'Target',script),issue,plan,
    el('h3',{},'Endpoint pengujian'),test,el('h3',{},'Credential pengujian'),el('p',{class:'hint'},'Masukkan cookie melalui form ini. Nilai tidak ditampilkan kembali atau dikirim ke Codex. Jika koneksi terputus, periksa daftar sebelum menyimpan ulang.'),cookieId,cookie,save,list,credential,remove,
-   el('h3',{},'Uji service'),el('p',{class:'hint'},'Hanya endpoint terdaftar. Task menampilkan target dan dampak untuk disetujui sebelum request dikirim.'),run);
+   el('h3',{},'Uji service'),el('p',{class:'hint'},'Endpoint ditemukan dari health/source yang dapat dipastikan, atau konfigurasi tambahan. Tinjau target dan dampak sebelum request dikirim. Route dinamis belum tentu terdeteksi.'),run);
 }

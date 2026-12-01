@@ -5,6 +5,7 @@ import { formatTask } from './tasks.js';
 import type { TaskRecord } from './task-store.js';
 
 export function workflowKeyboard(task:TaskRecord):InlineKeyboard|undefined {
+  if(task.cancelRequested)return;
   if(task.status==='awaiting_approval'&&task.approvalId)return new InlineKeyboard().text(task.payload.action==='code'?'Setujui & Mulai Coding':task.payload.action==='service-test'?'Setujui Pengujian':'Setujui Verifikasi',`ap:${task.approvalId}:yes`).text('Tolak',`ap:${task.approvalId}:no`);
   if(task.status==='completed'&&task.result?.code==='PLAN_READY')return new InlineKeyboard().text('Tinjau approval coding',`wf:${task.id}:code`);
   if(task.status==='completed'&&task.result?.code==='CODE_READY')return new InlineKeyboard().text('Siapkan pengujian worktree',`wf:${task.id}:verify`).text('Tinjau Buang Worktree',`wf:${task.id}:discard`);

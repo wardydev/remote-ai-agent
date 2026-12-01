@@ -3,14 +3,15 @@ import { readFileSync, realpathSync, statSync, writeFileSync, renameSync, unlink
 import path from 'node:path';
 import { redactText, MAX_PAYLOAD_BYTES,registrySnapshotSchema, resourceId, scriptDefinitionSchema, type RegistrySnapshot, type RegistryChange, type RegistryChangeResult } from '@remote/protocol';
 import { z } from 'zod';
+import { discoverServiceTests } from './service-discovery.js';
 
 const configSchema = z.object({
   configRevision: z.number().int().positive(), allowedExecutables: z.array(z.string().min(1)).min(1).max(8),
   lastChangeId: z.string().uuid().optional(),
   projects: z.array(z.object({ id: resourceId, name: z.string().min(1).max(80), path: z.string().min(1),
     takeoverConfirmed: z.boolean().default(true),
-    analysis: z.object({ enabled: z.boolean(), sourceFiles: z.array(z.string().min(1).max(200)).max(20),timeoutMs: z.number().int().min(10_000).max(120_000).default(90_000) }).strict().optional(),
-    coding:z.object({enabled:z.boolean().default(false),files:z.array(z.string().min(1).max(180)).min(1).max(8),verify:z.object({executable:z.string().min(1),args:z.array(z.string().max(200)).max(16)}).strict().optional()}).strict().optional(),
+    analysis: z.object({ enabled: z.boolean(), sourceFiles: z.array(z.string().min(1).max(200)).max(20).default([]),timeoutMs: z.number().int().min(10_000).max(120_000).default(90_000) }).strict().optional(),
+    coding:z.object({enabled:z.boolean().default(false),files:z.array(z.string().min(1).max(180)).min(1).max(8).optional(),verify:z.object({executable:z.string().min(1),args:z.array(z.string().max(200)).max(16)}).strict().optional()}).strict().optional(),
     serviceTests:z.array(z.object({id:resourceId,name:z.string().min(1).max(80),scriptId:resourceId,url:z.string().url(),method:z.enum(['GET','POST']).default('GET'),effect:z.string().min(1).max(300),expectedStatus:z.number().int().min(100).max(599).default(200),cookiePlacement:z.enum(['header','json']).default('header'),cookieField:resourceId.default('cookie'),assertions:z.array(z.object({path:z.string().max(80).regex(/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){0,4}$/),equals:z.union([z.boolean(),z.enum(['ok','success','failed','error','premium','free','active','inactive'])])}).strict()).max(4).default([]),body:z.record(z.unknown()).optional()}).strict()).max(16).default([]),
     scripts: z.array(z.object({ id: resourceId, executable: z.string().min(1), args: z.array(z.string().max(1024)).max(32),
       workingDirectory: z.string().min(1), type: z.literal('long-running'),
@@ -40,6 +41,7 @@ export class ScriptRegistry {
   constructor(private readonly file: string,input?: unknown) {
     const config = configSchema.parse(input ?? JSON.parse(readFileSync(file, 'utf8')));
     this.config = config;
+    const configuredTests = new Map(config.projects.map(project=>[project.id,project.serviceTests]));
     const allowed = config.allowedExecutables.map(canonical);
     for (const project of config.projects) {
       project.path = canonical(project.path);
@@ -61,9 +63,10 @@ export class ScriptRegistry {
             || url.username || url.password || url.search || url.hash || Number(url.port) !== script.health.port) throw new Error('Only registered loopback /health is allowed');
         }
       }
-      if (project.coding) for (const file of project.coding.files) if (!project.analysis?.sourceFiles.includes(file)) throw new Error('Coding files must be included in analysis source allowlist');
+      if (project.coding) for (const file of project.coding.files??[]) if (!project.analysis?.sourceFiles.includes(file)) throw new Error('Coding files must be included in analysis source allowlist');
       if(project.coding?.verify&&redactText(JSON.stringify(project.coding.verify.args))!==JSON.stringify(project.coding.verify.args))throw new Error('Verification args must not contain credentials');
       if (project.coding?.verify && (!allowed.includes(canonical(project.coding.verify.executable)) || /\.(cmd|bat|ps1)$/i.test(project.coding.verify.executable))) throw new Error('Verification executable is not allowed');
+      project.serviceTests = discoverServiceTests(project);
       const testIds = new Set<string>();
       for (const test of project.serviceTests) {
         const url = new URL(test.url);
@@ -88,7 +91,7 @@ export class ScriptRegistry {
       configRevision: createHash('sha256').update(JSON.stringify(config)).digest('hex'),
       projects: config.projects.map(project => ({ id: project.id, name: project.name,
         verifyCommand:project.coding?.verify?path.basename(project.coding.verify.executable)+' '+JSON.stringify(project.coding.verify.args):undefined,
-        codingEnabled:project.coding?.enabled??false,serviceTests:project.serviceTests.map(({id,name,scriptId,method,url,effect})=>({id,name,scriptId,method,url,effect})),
+        codingEnabled:project.coding?.enabled??project.analysis?.enabled??false,serviceTests:project.serviceTests.map(({id,name,scriptId,method,url,effect})=>({id,name,scriptId,method,url,effect})),
         takeoverConfirmed: project.takeoverConfirmed,analysisEnabled: project.analysis?.enabled ?? false,
         runtimes: this.runtimes(),
         scripts: project.scripts.map(script => ({ id: script.id, type: script.type,role: script.role,dependsOn: script.dependsOn,
@@ -97,6 +100,9 @@ export class ScriptRegistry {
         })),
       })),
     });
+    // Persist canonical operator config only; discovered endpoints are refreshed from source.
+    this.config = structuredClone(config);
+    for(const project of this.config.projects)project.serviceTests=configuredTests.get(project.id)!;
     if (Buffer.byteLength(JSON.stringify(this.snapshot)) > MAX_PAYLOAD_BYTES-512) throw new Error('Registry snapshot exceeds transport capacity');
   }
   private executable(runtime: 'php' | 'node'): string | undefined {
@@ -116,7 +122,7 @@ export class ScriptRegistry {
     const result = (status: RegistryChangeResult['status'],code: RegistryChangeResult['code']): RegistryChangeResult => ({ id: change.id,status,code,configRevision: this.snapshot.configRevision });
     if (this.config.lastChangeId === change.id) return result('applied','APPLIED');
     if (change.baseRevision !== this.snapshot.configRevision) return result('rejected','REVISION_CHANGED');
-    try { if (new ScriptRegistry(this.file).snapshot.configRevision !== this.snapshot.configRevision) return result('rejected','REVISION_CHANGED'); }
+    try { if (JSON.stringify(new ScriptRegistry(this.file).config) !== JSON.stringify(this.config)) return result('rejected','REVISION_CHANGED'); }
     catch { return result('rejected','WRITE_FAILED'); }
     const next = structuredClone(this.config); const project = next.projects.find(value => value.id === change.projectId);
     if (!project) return result('rejected','INVALID_SCRIPT');

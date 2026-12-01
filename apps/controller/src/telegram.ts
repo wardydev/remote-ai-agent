@@ -52,7 +52,7 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
     await next();
   });
   bot.command(['start', 'help'], ctx => ctx.reply(
-    'Remote AI Agent\n/agents /status /usage\n/projects /use <project>\n/tasks [task-id]\n/scripts [project/script]\n/run project/script\n/stop project/script\n/restart project/script\n/logs project/script [1-100]\n/codex [project/script] <pertanyaan> atau @codex <pertanyaan>\n/fix project/script <masalah> — rencana sebelum coding\n/testservice project/test-id [credential-id] — approval pengujian\n/cancel <task-id> — investigasi\n/cancelvoice — batalkan transkripsi\nInstruksi bahasa alami tersedia jika intent AI aktif. Start/stop/restart langsung jika target jelas. Stop/restart API mencakup dependants. Voice tersedia jika modul aktif; edit kode belum aktif.',
+    'Remote AI Agent\n/agents /status /usage\n/projects /use <project>\n/tasks [task-id]\n/scripts [project/script]\n/run project/script\n/stop project/script\n/restart project/script\n/logs project/script [1-100]\n/codex [project/script] <pertanyaan> atau @codex <pertanyaan>\n/fix project/script <masalah> — rencana sebelum coding\n/testservice project/test-id [credential-id] — approval pengujian\n/cancel <task-id> — investigasi\n/cancelvoice — batalkan transkripsi\nInstruksi bahasa alami tersedia jika intent AI aktif. Start/stop/restart langsung jika target jelas. Stop/restart API mencakup dependants. Voice tersedia jika modul aktif. Coding memerlukan rencana dan approval. Balas rencana dengan “gas koding”; “jangan koding dulu” menahan coding.',
   ));
   bot.command('agents', ctx => {
     const agents = registry.list();

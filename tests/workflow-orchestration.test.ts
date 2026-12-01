@@ -26,6 +26,15 @@ describe('plan, coding and test approval orchestration',()=>{
   for(const action of ['start','stop','restart','analyze','plan'] as const)expect(needsApproval(action)).toBe(false);
   for(const action of ['code','verify','service-test','discard'] as const)expect(needsApproval(action)).toBe(true);
  });
+ it('uses durable owner/project context for plain consent and refuses ambiguous plans',async()=>{
+  const f=fixture();const codingPlans=vi.fn(async()=>[f.parent]);Object.assign(f.store,{codingPlans});
+  f.store.approve.mockResolvedValueOnce({...f.parent,payload:{...f.parent.payload,action:'code'},status:'queued'} as never);
+  expect((await f.tasks.approveCoding('123','demo','update-1'))?.status).toBe('queued');expect(codingPlans).toHaveBeenCalledWith('123','rdp-01','demo');expect(f.store.approve).toHaveBeenCalledOnce();
+  codingPlans.mockResolvedValue([f.parent,{...f.parent,id:randomUUID()}]);await expect(f.tasks.approveCoding('123','demo','update-2')).rejects.toThrow('AMBIGUOUS_PLAN');expect(f.store.approve).toHaveBeenCalledOnce();
+ });
+ it('invalidates a held parent even when an old button references its exact task id',async()=>{
+  const f=fixture();f.parent.cancelRequested=true;await expect(f.tasks.prepareWorkflow('123',f.parent.id,'code')).rejects.toThrow('PLAN_UNAVAILABLE');await expect(f.tasks.approveCoding('123','demo','update',f.parent.id)).rejects.toThrow('PLAN_UNAVAILABLE');expect(f.store.create).not.toHaveBeenCalled();
+ });
  it('shows registered test target/effect and binds the credential version without its value',async()=>{
   const f=fixture();const version=randomUUID();const task=await f.tasks.serviceTest('123','demo','service-a','test-cookie',version,'update-1');expect(task.status).toBe('awaiting_approval');expect(task.payload.testDescription).toContain('Dapat mengubah status database');expect(task.payload.testDescription).toContain('http://127.0.0.1:4567/check-a');expect(task.payload.credentialVersion).toBe(version);expect(task.payload).not.toHaveProperty('cookie');
  });

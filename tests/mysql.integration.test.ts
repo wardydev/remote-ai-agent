@@ -97,6 +97,21 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
     await voice.recover(agentId);const [after]=await pool.query('SELECT status FROM raa_voice_messages WHERE id=?',[id]);expect(JSON.stringify(after)).toContain('routed');
     await pool.execute('UPDATE raa_tasks SET expires_at=? WHERE id=?',[Date.now()-1,request.id]);await store.recover(agentId);
   });
+  it('persists coding consent context across store instances and invalidates old approvals on read-only hold',async()=>{
+    const plan=await store.create(actor,agentId,{...payload,action:'plan',prompt:'Investigasi saja'},'plan:'+randomUUID());
+    const proposal={id:randomUUID(),hash:'b'.repeat(64),baseCommit:'c'.repeat(40),expiresAt:new Date(Date.now()+1800000).toISOString(),summary:'Perbaiki sum setelah approval',files:['sum.cjs']};
+    await pool.execute("UPDATE raa_tasks SET status='dispatched' WHERE id=?",[plan.id]);
+    await store.event(agentId,{taskId:plan.id,eventId:randomUUID(),sequence:1,status:'completed',result:{code:'PLAN_READY',proposal}});
+    expect((await new MySqlTaskStore(pool).codingPlans(actor,agentId,'poc')).map(task=>task.id)).toContain(plan.id);
+    const codePayload:TaskPayload={...payload,action:'code',proposalId:proposal.id,proposalHash:proposal.hash,approvedPlan:proposal};
+    const code=await store.create(actor,agentId,codePayload,'coding:'+randomUUID());
+    expect((await new MySqlTaskStore(pool).codingPlans(actor,agentId,'poc')).map(task=>task.id)).toContain(code.id);
+    expect(await store.holdCoding(actor,agentId)).toBeGreaterThanOrEqual(2);
+    expect((await store.get(plan.id,actor))?.cancelRequested).toBe(true);expect((await store.get(code.id,actor))?.status).toBe('cancelled');
+    expect(await new MySqlTaskStore(pool).approve(code.approvalId!,actor,true)).toBeUndefined();
+    await expect(store.create(actor,agentId,codePayload,'blocked:'+randomUUID())).rejects.toThrow('PLAN_UNAVAILABLE');
+    expect(await new MySqlTaskStore(pool).codingPlans(actor,agentId,'poc')).toEqual([]);
+  });
   it('reserves account operations, persists ordered results, and never replays a dispatched login',async()=>{
     const auth=store.auth;const command={id:randomUUID(),actorId:actor,action:'connect' as const,expiresAt:new Date(Date.now()+600000).toISOString()};
     const first=await auth.create(agentId,command);expect(first.status).toBe('pending');

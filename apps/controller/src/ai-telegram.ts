@@ -41,6 +41,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
     reset(actor);
     const generation=generations.get(actor)??0;
     try {
+      if(/\b(?:jangan|belum|tidak)\s+(?:(?:mulai|lanjut)\s+)?(?:koding|coding|mengedit|edit\s+kode)\b/i.test(input)){if(!options.tasks)throw new Error();await options.tasks.holdCoding(actor);}
       let question = input.trim(); let projectId: string | undefined; let scriptId: string | undefined; let scriptFromReply = false;
       const first = question.split(/\s+/)[0] ?? '';
       if (/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(first)) { [projectId,scriptId] = first.split('/'); question = question.slice(first.length).trim(); }
@@ -55,7 +56,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
       const status = action==='plan'?undefined:statusQuestion(question,selected.project.scripts);
       const namedTarget = status?.target ?? mentionedTarget(question,selected.project.scripts);
       const target = scriptId && (!scriptFromReply || !namedTarget) ? selected.project.scripts.find(script => script.id === scriptId)
-        : status && !status.target ? undefined : targetScript(selected.project,namedTarget ?? 'bot-login');
+        : status && !status.target ? undefined : (targetScript(selected.project,namedTarget ?? 'project')??(!namedTarget&&selected.project.scripts.filter(script=>script.enabled!==false).length===1?selected.project.scripts.find(script=>script.enabled!==false):targetScript(selected.project,namedTarget ?? 'bot-login')));
       if (status) {
         if (status.ambiguous||!target) { await ctx.reply('Status target mana: API project atau bot login PHP? Gunakan /scripts bot-check/api atau /scripts bot-check/bot-login.'); return; }
         await replyTask(ctx,await (source?selected.tasks.submit(actor,'status',selected.project.id,target.id,50,ctx.update.update_id,undefined,source):selected.tasks.submit(actor,'status',selected.project.id,target.id,50,ctx.update.update_id)),selected.tasks); return;
@@ -108,6 +109,25 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
     if(closed || expectedGeneration!==undefined&&expectedGeneration!==(generations.get(actor)??0))return;
     if(input&&await options.systemInput?.(ctx,text))return;
     if(/\b(?:cookies?|authorization|session|access_token)["']?\s*[:=]\s*\S+/i.test(text)){await ctx.reply('Masukkan credential melalui dashboard Perbaikan & Uji, lalu sebut ID-nya. Nilai cookie tidak diteruskan ke intent/Codex.');return;}
+    // Explicit owner messages are handled before intent classification, including voice.
+    if(/\b(?:jangan|belum|tidak|stop)\s+(?:(?:mulai|lanjut|jalankan|gas)\s+)?(?:koding|coding|mengedit|edit\s+kode)\b|\b(?:analisis|diskusi|read[- ]only)\s+(?:saja|dulu)\b/i.test(text)){
+      try{reset(actor);if(!options.tasks)throw new Error();await options.tasks.holdCoding(actor);await ctx.reply('Mode analisis. Rencana coding lama dan approval yang belum berjalan diblokir; coding aktif diminta berhenti. Perubahan yang sudah dibuat tidak dibatalkan otomatis.');
+        const remainder=text.replace(/@codex/ig,'').replace(/(?:jangan|belum|tidak|stop)\s+(?:(?:mulai|lanjut|jalankan|gas)\s+)?(?:koding|coding|mengedit|edit\s+kode)(?:\s+dulu)?/ig,'').replace(/(?:analisis|diskusi|read[- ]only)\s+(?:saja|dulu)/ig,'').trim();
+        if(remainder.length>15)await diagnose(ctx,remainder,input,'plan');}
+      catch{await ctx.reply('Permintaan menahan coding belum tersimpan. Periksa /tasks; jangan menyetujui task lama.');}return;
+    }
+    const consent=/^(?:@codex\s+)?(?:oke[, ]+|ok[, ]+)?gas\s+(?:koding|coding)(?:\s+([a-f0-9-]{36}))?[.!]?$/i.exec(text);
+    if(consent){
+      try{
+        if(!options.tasks)throw new Error();
+        const replied=ctx.message?.reply_to_message?.message_id;
+        const reference=consent[1]??(replied?await options.tasks.store.taskByMessage?.(actor,String(ctx.chat!.id),replied):undefined)?.id;
+        const referenced=reference?await options.tasks.store.get(reference,actor):undefined;
+        const selected=await project(ctx,referenced?.payload.projectId);
+        const task=await selected.tasks.approveCoding(actor,selected.project.id,String(ctx.update.update_id),reference,input);
+        if(task)await replyTask(ctx,task,selected.tasks);else await ctx.reply('Approval sudah digunakan atau kedaluwarsa. Periksa /tasks.');
+      }catch(error){await ctx.reply(error instanceof Error&&error.message==='AMBIGUOUS_PLAN'?'Ada beberapa rencana. Balas pesan rencana yang dipilih dengan “gas koding”, atau kirim gas koding <task-id>.':'Belum ada satu rencana valid untuk disetujui. Minta strategi perbaikan dahulu; rencana lama mungkin diblokir, sudah dipakai, atau kedaluwarsa.');}return;
+    }
     if (/^@codex(?:\s|$)/i.test(text)) { await diagnose(ctx,text.replace(/^@codex\s*/i,''),input,/\b(perbaiki|benahi|fix)\b/i.test(text)?'plan':'analyze'); return; }
     if(/^(?:(?:tolong|coba|bantu)\s+)?(?:uji|tes|test)\b/i.test(text)){await serviceRequest(ctx,text,input,true);return;}
     if(/^(?:(?:tolong|coba|bantu)\s+)?(?:perbaiki|benahi|fix)\b/i.test(text)){await diagnose(ctx,text,input,'plan');return;}
@@ -160,7 +180,7 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
           await ctx.reply(question); return;
         }
         if (intent.decision === 'noop') { await ctx.reply('Tidak ada tindakan yang dijalankan.'); return; }
-        if (intent.decision === 'deny') { await ctx.reply('Instruksi di luar scope. Tersedia kontrol proses dan investigasi read-only; edit/deploy/shell bebas belum diaktifkan.'); return; }
+        if (intent.decision === 'deny') { await ctx.reply('Gunakan /fix project/script <masalah> untuk strategi perbaikan, lalu approve rencana atau balas “gas koding”. Deploy dan shell bebas belum tersedia.'); return; }
         const target = targetScript(selected.project,intent.target ?? undefined);
         if (!target) { await ctx.reply('Target tersebut belum terdaftar pada project aktif. Gunakan /scripts.'); return; }
         const action = intent.action!;
