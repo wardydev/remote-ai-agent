@@ -1,0 +1,349 @@
+DEPLOYMENT REMOTE AI AGENT KE VPS
+================================
+
+Target: VPS Ubuntu 24.04, tanpa Docker, Telegram long polling.
+Controller + MySQL di VPS. Agent, Codex, Node/PHP bot tetap di Windows.
+Contoh domain: kids.example.com. Contoh port internal Controller: 3000.
+Ganti domain, REPO_URL, password, dan path Node sesuai server sebenarnya.
+Panduan ini belum dieksekusi pada VPS; jalankan bertahap.
+
+1. SIAPKAN SERVER DAN DOMAIN
+---------------------------
+- Arahkan DNS A kids.example.com ke IP VPS.
+- Jika ada record AAAA, pastikan IPv6-nya juga menuju VPS yang benar.
+- Buka port publik 80/443 serta port SSH yang sedang dipakai.
+- Controller port 3000 dan MySQL port 3306 cukup tersedia lokal VPS.
+- Pasang Node.js 22 versi patch terbaru (minimal 22.17), secara system-wide.
+  Sumber: https://nodejs.org/en/download
+- Pasang MySQL native. Jika memindahkan data Mac MySQL 9.4.0, pilih versi
+  target yang kompatibel dan uji restore terlebih dahulu. Paket MySQL bawaan
+  Ubuntu bisa berbeda versi; jangan menganggap downgrade pasti kompatibel.
+
+Sebagai administrator VPS:
+
+sudo apt update
+sudo apt install -y git nginx ffmpeg snapd
+sudo npm install -g pnpm@10.13.1
+node --version
+pnpm --version
+ffmpeg -version
+command -v node
+
+FFmpeg dibutuhkan bila voice diaktifkan. Catat path hasil command -v node
+untuk konfigurasi systemd nanti.
+
+2. SIAPKAN USER DAN SOURCE
+-------------------------
+Contoh berikut untuk instalasi baru; jangan menimpa folder yang sudah dipakai.
+
+sudo adduser --disabled-password --gecos "" remoteai
+sudo install -d -o remoteai -g remoteai -m 0750 /opt/remote-ai-agent
+sudo install -d -o remoteai -g remoteai -m 0700 /var/lib/remote-ai-agent
+sudo -iu remoteai
+
+git clone REPO_URL /opt/remote-ai-agent
+cd /opt/remote-ai-agent
+pnpm install --frozen-lockfile
+cp .env.example .env
+chmod 600 .env
+nano .env
+
+Repo private memerlukan akses Git yang sudah disiapkan untuk user remoteai.
+Deploy seluruh struktur repo: hasil build, apps/controller/ui, packages,
+workspace dependency, dan migrations harus ikut tersedia.
+
+3. ISI ENV CONTROLLER
+---------------------
+Edit nilai berikut pada .env yang sudah disalin. Gunakan credential yang
+sudah tersedia; contoh di bawah bukan credential siap pakai.
+
+CONTROLLER_HOST=127.0.0.1
+CONTROLLER_PORT=3000
+DASHBOARD_ORIGIN=https://kids.example.com
+DASHBOARD_ENABLED=true
+DASHBOARD_PASSWORD=GANTI_DENGAN_PASSWORD_ACAK_MINIMAL_16_KARAKTER
+
+TELEGRAM_ENABLED=true
+TELEGRAM_BOT_TOKEN=TOKEN_BOT_YANG_SUDAH_DIPAKAI
+TELEGRAM_OWNER_ID=ID_TELEGRAM_OWNER
+TASKS_ENABLED=true
+
+AGENT_ID=rdp-01
+AGENT_TOKEN=TOKEN_AGENT_YANG_SAMA_DENGAN_WINDOWS
+DEFAULT_PROJECT_ID=bot-check
+
+MYSQL_HOST=127.0.0.1
+MYSQL_PORT=3306
+MYSQL_USER=remote_ai_agent
+MYSQL_PASSWORD=PASSWORD_MYSQL_KHUSUS_APLIKASI
+MYSQL_DATABASE=remote_ai_agent
+
+DEEPINFRA_API_KEY=API_KEY_YANG_SUDAH_TERSEDIA
+DEEPINFRA_INTENT_ENABLED=true
+DEEPINFRA_INTENT_MODEL=Qwen/Qwen3.6-35B-A3B
+AGENT_LOOP_ENABLED=auto
+AGENT_LOOP_LOG_DIR=/var/lib/remote-ai-agent/loop-logs
+AGENT_LOOP_LOG_RETENTION_DAYS=7
+
+CODEX_AUTH_ENABLED=true
+VOICE_ENABLED=true
+VOICE_CONVERTER_EXECUTABLE=/usr/bin/ffmpeg
+DISPLAY_TIMEZONE=Asia/Makassar
+
+Jika voice tidak dipakai, set VOICE_ENABLED=false. Sesuaikan path FFmpeg
+dengan hasil command -v ffmpeg. Fallback model mengikuti pengujian pada
+langkah 5. CONTROLLER_URL pada file contoh tidak digunakan oleh Controller;
+alamat itu akan diatur di .env.agent Windows pada langkah 8.
+
+Pertahankan AGENT_ID dan AGENT_TOKEN lama agar cocok dengan Windows.
+Tidak perlu menyalin .env.agent, Codex credential store, atau credential RDP
+ke VPS. Hanya satu Controller aktif untuk bot Telegram ini.
+
+4. SIAPKAN MYSQL DAN PINDAHKAN DATA
+----------------------------------
+Kembali ke akun administrator (exit dari shell remoteai), lalu masuk MySQL
+sebagai admin sesuai metode autentikasi instalasinya, misalnya sudo mysql.
+Jalankan SQL berikut dengan password yang benar-benar diganti:
+
+CREATE DATABASE IF NOT EXISTS remote_ai_agent
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'remote_ai_agent'@'127.0.0.1'
+  IDENTIFIED BY 'GANTI_PASSWORD_MYSQL';
+GRANT ALL PRIVILEGES ON remote_ai_agent.*
+  TO 'remote_ai_agent'@'127.0.0.1';
+
+Hak di atas hanya untuk database aplikasi, termasuk kebutuhan migration.
+Untuk instalasi dengan user/database yang sudah ada, sesuaikan lewat admin;
+jangan menjalankan CREATE USER ulang secara buta.
+
+Disarankan mempertahankan data Controller yang sudah dipakai:
+- Selesaikan task aktif dan hentikan pengiriman perintah baru dahulu.
+- Matikan Controller Mac sebelum dump terakhir dan sebelum Controller VPS
+  dijalankan. Hentikan juga mode start otomatis Controller Mac jika ada.
+- Agent Windows dan folder datanya tetap dipertahankan.
+
+Contoh dump pada Mac, memakai mysqldump yang kompatibel dengan MySQL sumber:
+
+umask 077
+mysqldump -u root --single-transaction --no-tablespaces --set-gtid-purged=OFF remote_ai_agent > remote_ai_agent.sql
+
+Jika root memakai password, tambahkan -p agar diminta secara interaktif.
+Salin dump secara privat melalui SCP/SFTP ke VPS. Setelah kompatibilitas
+versi target dipastikan, import ke database target yang sudah disiapkan:
+
+mysql -h 127.0.0.1 -u remote_ai_agent -p remote_ai_agent < remote_ai_agent.sql
+
+Migration hanya menyiapkan/memperbarui struktur; tidak menyalin data Mac.
+Memulai database kosong berarti riwayat/context lama tidak ikut pindah dan
+perlu peninjauan rekonsiliasi dengan ledger Agent lama.
+Simpan backup SQL di lokasi privat, di luar webroot dan repository.
+
+5. MIGRATION, BUILD DAN PROBE
+----------------------------
+Masuk kembali sebagai remoteai:
+
+sudo -iu remoteai
+cd /opt/remote-ai-agent
+pnpm db:migrate
+pnpm db:verify
+pnpm typecheck
+pnpm test:unit
+pnpm build
+pnpm loop:check --roundtrip
+
+Migration/check database memerlukan MySQL aktif. Jangan melanjutkan jika
+migration/build gagal. Jalankan install tanpa --prod karena script
+migration/probe memakai dependency pengembangan (tsx/TypeScript).
+
+Jika ingin fallback model:
+
+pnpm loop:check --fallback
+
+Jika toolCallingReady=true dan roundTripReady=true, aktifkan di .env:
+
+AGENT_LOOP_FALLBACK_ENABLED=true
+AGENT_LOOP_FALLBACK_MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017
+
+Jika probe belum berhasil, biarkan AGENT_LOOP_FALLBACK_ENABLED=false.
+Probe mengirim request berbayar ringan ke model, tanpa menjalankan tool nyata.
+
+Uji Controller sementara (pastikan Controller Mac sudah mati):
+
+pnpm --filter @remote/controller start
+
+Dari terminal VPS lain:
+
+curl http://127.0.0.1:3000/health
+
+Harapan: status ok. Endpoint ini membuktikan server HTTP merespons;
+belum membuktikan MySQL/Telegram/Agent semuanya siap.
+Hentikan proses sementara dengan Ctrl+C sebelum menjalankan systemd.
+
+6. JALANKAN CONTROLLER OTOMATIS DENGAN SYSTEMD
+--------------------------------------------
+Sebagai administrator, buat /etc/systemd/system/remote-ai-controller.service:
+
+[Unit]
+Description=Remote AI Agent Controller
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=remoteai
+Group=remoteai
+WorkingDirectory=/opt/remote-ai-agent
+Environment=NODE_ENV=production
+Environment=ENV_FILE=/opt/remote-ai-agent/.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/node /opt/remote-ai-agent/apps/controller/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=210
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+
+Cocokkan /usr/bin/node dengan path Node system-wide pada langkah 1.
+ENV_FILE menunjuk .env; file ini dibaca oleh aplikasi, tidak perlu menaruh
+password langsung dalam unit systemd. Jika service MySQL memakai nama
+berbeda, sesuaikan After. Contoh ini menjalankan satu instance Controller.
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now remote-ai-controller
+sudo systemctl status remote-ai-controller
+sudo journalctl -u remote-ai-controller -n 80 --no-pager
+
+7. DOMAIN, NGINX DAN HTTPS
+--------------------------
+Buat /etc/nginx/sites-available/remote-ai-agent sebagai administrator.
+Contoh untuk domain khusus yang belum dipakai aplikasi lain:
+
+server {
+    listen 80;
+    server_name kids.example.com;
+
+    location = /agent {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Agent-Id $http_x_agent_id;
+        proxy_read_timeout 75s;
+        proxy_send_timeout 75s;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+Aktifkan konfigurasi baru:
+
+sudo ln -s /etc/nginx/sites-available/remote-ai-agent /etc/nginx/sites-enabled/remote-ai-agent
+sudo nginx -t
+sudo systemctl reload nginx
+
+Siapkan Certbot mengikuti metode instalasi resmi untuk server tersebut.
+Contoh instalasi snap pada VPS Ubuntu baru yang sudah memiliki snapd:
+
+sudo snap install --classic certbot
+sudo /snap/bin/certbot --nginx -d kids.example.com --redirect
+sudo /snap/bin/certbot renew --dry-run
+
+Certbot akan menambahkan HTTPS pada konfigurasi Nginx. Jalankan setelah DNS
+benar dan port 80/443 dapat dijangkau. Jangan memakai instalasi Certbot ganda
+jika server sudah memilikinya. Verifikasi kembali konfigurasi sesudahnya:
+
+sudo nginx -t
+curl https://kids.example.com/health
+
+Dashboard: https://kids.example.com/dashboard
+DASHBOARD_ORIGIN harus sama persis dengan origin HTTPS, tanpa /dashboard
+atau trailing slash. Login kembali setelah restart karena sesi berada di RAM.
+Pembatasan login saat ini memakai IP koneksi; di balik proxy pembatasannya
+bisa dibagi bersama. Konfigurasi ini ditujukan untuk MVP satu owner.
+
+Telegram tetap long polling; tidak ada URL webhook baru yang didaftarkan.
+Polling tidak dapat berjalan bersamaan dengan webhook Telegram yang aktif.
+Jika bot pernah dipasang webhook di instalasi lain, hapus webhook tersebut
+melalui administrasi Bot API tanpa membuang pending updates.
+
+8. GANTI ALAMAT AGENT WINDOWS
+-----------------------------
+Di .env.agent pada Windows, ubah hanya alamat koneksi:
+
+CONTROLLER_URL=wss://kids.example.com/agent
+
+Pastikan AGENT_ID dan AGENT_TOKEN cocok dengan Controller VPS.
+Pertahankan AGENT_DATA_DIR, SCRIPT_REGISTRY_FILE, CODEX_HOME dan akun Windows
+Agent yang sudah digunakan. Jangan menjalankan setup:project ulang untuk
+registry yang sudah ada dan jangan menghapus agent.sqlite.
+
+Restart Agent memakai perintah yang selama ini digunakan, misalnya:
+
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm.cmd --filter @remote/agent start
+
+Tidak perlu build ulang Agent jika source/protokolnya tidak berubah.
+Harapan log: Agent connected and registered. Agent akan reconnect otomatis
+jika transport putus. Service bot tetap berada di Windows, bukan pindah VPS.
+Autostart Agent setelah reboot perlu dikonfigurasi dan diuji tersendiri
+menggunakan akun Windows/Codex yang sama serta kebutuhan sesi browser bot.
+
+9. CEK SETELAH CUTOVER
+----------------------
+- Pastikan Controller Mac berhenti; hanya service VPS yang polling Telegram.
+- /agents: rdp-01 online.
+- /usage: limit Codex dapat dibaca.
+- /scripts bot-check/api: status aktual proses terbaca.
+- Coba log dan percakapan Kids; pastikan hasil kembali ke Telegram.
+- Uji satu voice jika modul voice diaktifkan.
+- Login dashboard dan periksa daftar project/script.
+- Restart Controller VPS; pastikan Agent reconnect dan task tidak terulang.
+- Setelah domain terbukti berfungsi, ngrok lama dapat dimatikan.
+
+Log Controller:
+  sudo journalctl -u remote-ai-controller -f
+Log TXT loop:
+  /var/lib/remote-ai-agent/loop-logs/YYYY-MM-DD/RUN-ID.txt
+Tanggal file TXT menggunakan UTC. Credential/prompt/raw log tidak dicatat
+oleh logger TXT. Jaga backup MySQL serta data Agent Windows secara terpisah.
+
+10. UPDATE BERIKUTNYA DAN PERUBAHAN PORT
+---------------------------------------
+Selesaikan task aktif dan backup database sebelum update. Sebagai admin:
+
+sudo systemctl stop remote-ai-controller
+sudo -iu remoteai
+cd /opt/remote-ai-agent
+git pull --ff-only
+pnpm install --frozen-lockfile
+pnpm db:migrate
+pnpm build
+exit
+sudo systemctl start remote-ai-controller
+sudo journalctl -u remote-ai-controller -n 80 --no-pager
+
+Pastikan perubahan source sudah di-commit/push sebelum git pull di VPS.
+Perubahan protokol Agent dapat memerlukan pembaruan Windows sesuai release.
+Jangan menimpa .env atau registry lokal saat update.
+
+Jika hanya port internal Controller berubah, misalnya 3000 menjadi 4000:
+- Ubah CONTROLLER_PORT di .env VPS.
+- Ubah kedua proxy_pass Nginx ke http://127.0.0.1:4000.
+- Restart Controller, jalankan nginx -t, lalu reload Nginx.
+- CONTROLLER_URL Agent tetap wss://kids.example.com/agent karena port publik
+  domain tetap HTTPS 443. DASHBOARD_ORIGIN dan Telegram juga tetap sama.
+
+Referensi resmi:
+https://nodejs.org/en/download
+https://nginx.org/en/docs/http/websocket.html
+https://certbot.eff.org/instructions?ws=nginx&os=snap
+https://dev.mysql.com/doc/refman/8.0/en/mysqldump.html
+https://core.telegram.org/bots/api#getupdates
