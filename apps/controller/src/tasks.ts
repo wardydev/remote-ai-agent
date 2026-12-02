@@ -72,6 +72,10 @@ export class TaskService {
     const task=await this.store.create(actorId,this.agentId,payload,`telegram:${actorId}:${input?.voiceMessageId ? "voice:"+input.voiceMessageId : updateId}`);
     return task;
   }
+  async prepareProcess(actor:string,projectId:string,scriptId:string,action:'start'|'stop'|'restart',key:string,input?:TaskInput):Promise<TaskRecord>{
+    if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');if(!this.online()||await this.store.activeProject?.(actor,this.agentId)!==projectId)throw new Error('PROJECT_CHANGED');const registry=await this.store.scripts(this.agentId);if(!registry?.projects.some(project=>project.id===projectId&&project.scripts.some(script=>script.id===scriptId&&script.enabled!==false)))throw new Error('UNKNOWN_SCRIPT');
+    const payload=taskPayloadSchema.parse({...input,action,projectId,scriptId,configRevision:registry.configRevision,confirmationRequired:true,...(['stop','restart'].includes(action)?{plan:stopPlan(registry,projectId,scriptId)}:{})});return this.store.create(actor,this.agentId,payload,'loop-confirm:'+key);
+  }
   capability(name:string):boolean{return !!this.agents.list().find(agent=>agent.id===this.agentId&&agent.online&&agent.capabilities?.includes(name as any));}
   async prepareWorkflow(actor:string,parentId:string,action:'code'|'verify'|'discard'|'apply'|'rollback',requestId?:string,input?:TaskInput):Promise<TaskRecord>{
     if(this.allowedActor&&actor!==this.allowedActor)throw new Error('UNAUTHORIZED');

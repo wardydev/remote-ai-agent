@@ -26,6 +26,13 @@ describe('approval and task state safety', () => {
     expect(validApproval(task('restart'),key)).toBe(true);
     expect(payloadHash(request.payload)).not.toBe(payloadHash({ ...request.payload,action: 'restart' }));
   });
+  it('requires signed confirmation for an inferred process action and binds the flag',()=>{
+    const request=task('stop');request.payload.confirmationRequired=true;
+    expect(validApproval(request,'secret')).toBe(false);
+    request.approval={id:randomUUID(),expiresAt:request.expiresAt,signature:'0'.repeat(64)};
+    request.approval.signature=approvalSignature(request,'secret');expect(validApproval(request,'secret')).toBe(true);
+    const changed=structuredClone(request);delete changed.payload.confirmationRequired;expect(payloadHash(changed.payload)).not.toBe(payloadHash(request.payload));expect(validApproval(changed,'secret')).toBe(false);
+  });
   it('keeps terminal outcomes immutable and allows reconciliation from unknown', () => {
     expect(canTransition('unknown','completed')).toBe(true);
     expect(canTransition('unknown','queued')).toBe(false);

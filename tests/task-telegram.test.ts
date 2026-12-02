@@ -5,15 +5,16 @@ import { createTelegramBot } from '../apps/controller/src/telegram.js';
 import type { TaskService } from '../apps/controller/src/tasks.js';
 import type { TaskRecord } from '../apps/controller/src/task-store.js';
 import { deliverTaskNotifications } from '../apps/controller/src/task-telegram.js';
+import type {AgentLoop} from '../apps/controller/src/agent-loop.js';
 import type { IntentProvider } from '../apps/controller/src/intent.js';
 afterEach(() => vi.restoreAllMocks());
 
-function fixture(intent?: IntentProvider) {
+function fixture(intent?: IntentProvider,loop?:AgentLoop) {
   const task: TaskRecord = { id: randomUUID(),actorId: '123',agentId: 'rdp-01',status: 'queued',sequence: 0,version: 1,
     expiresAt: Date.now()+120_000,approvalId: randomUUID(),payload: { action: 'stop',projectId: 'poc',scriptId: 'dummy',configRevision: 'a'.repeat(64),lines: 50 } };
   const service = { agentId: 'rdp-01',online: vi.fn(() => true),submit: vi.fn(async () => task),approve: vi.fn(async () => ({ ...task,status: 'queued' })),
-    scriptPlan:vi.fn(async()=>({...task,payload:{...task.payload,action:'script-plan' as const}})),prepareScriptRun:vi.fn(async()=>({...task,payload:{...task.payload,action:'script-run' as const},status:'awaiting_approval' as const})),scriptGuide:vi.fn(),holdCoding:vi.fn(async()=>1),approveCoding:vi.fn(async()=>({...task,status:'queued'})),store: { notifyTarget: vi.fn(async () => {}),list: vi.fn(async () => [task]),get: vi.fn(async () => task),scripts: vi.fn(async () => ({ configRevision: 'a'.repeat(64),projects: [{ id: 'bot-check',name: 'Bot',analysisEnabled: true,scripts: [{ id: 'api',role: 'api',type: 'long-running' },{ id: 'bot-login',role: 'bot-login',type: 'long-running' }] }] })),cancel: vi.fn(async () => true),useProject: vi.fn(async () => {}) } };
-  const bot = createTelegramBot('123456:fake-token',123,new AgentRegistry(),{ read: vi.fn() },{ defaultAgentId: 'rdp-01',defaultProjectId: 'bot-check',intent,tasks: service as unknown as TaskService });
+    scriptPlan:vi.fn(async()=>({...task,payload:{...task.payload,action:'script-plan' as const}})),prepareScriptRun:vi.fn(async()=>({...task,payload:{...task.payload,action:'script-run' as const},status:'awaiting_approval' as const})),scriptGuide:vi.fn(),holdCoding:vi.fn(async()=>1),approveCoding:vi.fn(async()=>({...task,status:'queued'})),store: { linkResultMessage:vi.fn(async()=>{}),notifyTarget: vi.fn(async () => {}),list: vi.fn(async () => [task]),get: vi.fn(async () => task),scripts: vi.fn(async () => ({ configRevision: 'a'.repeat(64),projects: [{ id: 'bot-check',name: 'Bot',analysisEnabled: true,scripts: [{ id: 'api',role: 'api',type: 'long-running' },{ id: 'bot-login',role: 'bot-login',type: 'long-running' }] }] })),cancel: vi.fn(async () => true),useProject: vi.fn(async () => {}) } };
+  const bot = createTelegramBot('123456:fake-token',123,new AgentRegistry(),{ read: vi.fn() },{ defaultAgentId: 'rdp-01',defaultProjectId: 'bot-check',intent,loop,tasks: service as unknown as TaskService });
   bot.botInfo = { id: 999,is_bot: true,first_name: 'Test',username: 'test_bot',can_join_groups: false,can_read_all_group_messages: false,
     supports_inline_queries: false,supports_guest_queries: false,needs_inline_query_location: false,can_connect_to_business: false,has_main_web_app: false,
     has_topics_enabled: false,allows_users_to_create_topics: false,has_topic_sidebar: false,can_manage_bots: false,supports_join_request_queries: false };
@@ -42,6 +43,24 @@ function sequence(f: ReturnType<typeof fixture>) {
   };
 }
 describe('task Telegram commands with fake delivery', () => {
+  it('routes natural discussion through the loop and edits one progress message',async()=>{
+    const run=vi.fn(async(_input:unknown,progress:(label:string)=>Promise<void>)=>{await progress('Mencari file…');return{text:'Dad, pattern Semrush perlu diuji.'};});
+    const f=fixture(undefined,{run} as unknown as AgentLoop);const send=sequence(f);await send('analisis kenapa semrush error');
+    expect(run).toHaveBeenCalledOnce();expect(run.mock.calls[0]?.[0]).toMatchObject({project:'bot-check',text:'analisis kenapa semrush error'});
+    expect(f.calls.filter(call=>call.method==='sendMessage')).toHaveLength(1);expect(f.calls.at(-1)?.payload.text).toContain('pattern Semrush');expect(f.service.submit).not.toHaveBeenCalled();
+  });
+  it('links a completed read result for reply context without replacing the concise answer via notifications',async()=>{
+    const run=vi.fn();const f=fixture(undefined,{run} as unknown as AgentLoop);run.mockResolvedValue({text:'Dad, Semrush perlu diperiksa.',task:{...f.task,status:'completed'}});
+    await sequence(f)('cek log multi check');expect(f.service.store.linkResultMessage).toHaveBeenCalledWith(f.task.id,'123','123',55,f.task.version);expect(f.service.store.notifyTarget).not.toHaveBeenCalled();
+  });
+  it('holds coding before invoking the loop, even when natural routing is enabled',async()=>{
+    const run=vi.fn();const f=fixture(undefined,{run} as unknown as AgentLoop);await sequence(f)('jangan koding dulu');
+    expect(f.service.holdCoding).toHaveBeenCalledWith('123');expect(run).not.toHaveBeenCalled();
+  });
+  it('continues investigation through the loop after applying an explicit coding hold',async()=>{
+    const run=vi.fn(async()=>({text:'Dad, Kids periksa Semrush tanpa edit.'}));const f=fixture(undefined,{run} as unknown as AgentLoop);
+    await sequence(f)('analisis error semrush, jangan koding dulu');expect(f.service.holdCoding).toHaveBeenCalledWith('123');expect(run).toHaveBeenCalledOnce();expect(f.service.submit).not.toHaveBeenCalled();
+  });
   it('routes explicit gas koding to the approved workflow without intent or a generic shell command',async()=>{
     const intent={classify:vi.fn()};const f=fixture(intent as unknown as IntentProvider);const send=sequence(f);
     await send('GAS KODING');expect(f.service.approveCoding).toHaveBeenCalledWith('123','bot-check',expect.any(String),undefined,undefined);expect(intent.classify).not.toHaveBeenCalled();expect(f.service.submit).not.toHaveBeenCalled();

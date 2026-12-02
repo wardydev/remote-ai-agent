@@ -1,3 +1,6 @@
+import{AgentLoop}from'./agent-loop.js';
+import{MySqlLoopStore}from'./loop-store.js';
+import{DeepInfraLoopModel}from'./loop-model.js';
 import { fileURLToPath } from 'node:url';
 import { config as loadEnv } from 'dotenv';
 import { controllerConfigSchema } from './config.js';
@@ -23,13 +26,16 @@ const taskStore = database ? new MySqlTaskStore(database) : undefined;
 try { if (database) { await verifyDatabase(database); await taskStore!.recover(config.AGENT_ID,true); } }
 catch { console.error('Task database unavailable. Run db:migrate/db:verify from local terminal. No tasks executed.'); await database?.end(); process.exit(1); }
 if(config.VOICE_ENABLED==='true'&&taskStore){try{await cleanupVoiceTemporaryFiles();await taskStore.voice.recover(config.AGENT_ID);await taskStore.voice.prune(config.VOICE_RETENTION_DAYS,config.AGENT_ID);}catch{console.error('Voice storage/cleanup unavailable. No audio was processed.');await database?.end();process.exit(1);}}
-const { app, registry, usage, tasks,credentials } = createController(config,taskStore);
+const { app, registry, usage, tasks,inspection,credentials } = createController(config,taskStore);
 const secrets = Object.entries(process.env).filter(([key]) => /TOKEN|PASSWORD|SECRET|API_KEY/i.test(key)).map(([,value]) => value ?? '');
 if(tasks&&config.DEEPINFRA_API_KEY)tasks.summarizer=deepInfraSummary(config.DEEPINFRA_API_KEY,config.DEEPINFRA_INTENT_MODEL,secrets);
 const intent = config.DEEPINFRA_INTENT_ENABLED === 'true' ? new DeepInfraIntent(config.DEEPINFRA_API_KEY!,config.DEEPINFRA_INTENT_MODEL,fetch,secrets) : undefined;
+const loopStore=database?new MySqlLoopStore(database):undefined;
+if(loopStore&&config.TELEGRAM_OWNER_ID)await loopStore.recover(config.AGENT_ID,config.TELEGRAM_OWNER_ID);
+const loop=tasks&&inspection&&loopStore&&config.AGENT_LOOP_ENABLED!=='false'&&config.DEEPINFRA_API_KEY&&(config.AGENT_LOOP_ENABLED==='true'||config.DEEPINFRA_INTENT_ENABLED==='true')?new AgentLoop(tasks,inspection,new DeepInfraLoopModel(config.DEEPINFRA_API_KEY,config.DEEPINFRA_INTENT_MODEL,secrets),loopStore,secrets):undefined;
 const bot = config.TELEGRAM_ENABLED === 'true'
   ? createTelegramBot(config.TELEGRAM_BOT_TOKEN!, Number(config.TELEGRAM_OWNER_ID), registry, usage,
-    { defaultAgentId: config.AGENT_ID, timezone: config.DISPLAY_TIMEZONE, tasks,credentials,intent,defaultProjectId: config.DEFAULT_PROJECT_ID,model: config.DEEPINFRA_INTENT_MODEL,secrets,...(config.VOICE_ENABLED==='true'&&taskStore?{voice:{speech:new DeepInfraSpeech(config.DEEPINFRA_API_KEY!,config.VOICE_STT_MODEL,fetch,config.VOICE_STT_FALLBACK==='true'),store:taskStore.voice,maxSeconds:config.VOICE_MAX_SECONDS,maxBytes:config.VOICE_MAX_BYTES,converter:config.VOICE_CONVERTER_EXECUTABLE,secrets}}:{}) }) : undefined;
+    { defaultAgentId: config.AGENT_ID, timezone: config.DISPLAY_TIMEZONE, tasks,credentials,intent,loop,defaultProjectId: config.DEFAULT_PROJECT_ID,model: config.DEEPINFRA_INTENT_MODEL,secrets,...(config.VOICE_ENABLED==='true'&&taskStore?{voice:{speech:new DeepInfraSpeech(config.DEEPINFRA_API_KEY!,config.VOICE_STT_MODEL,fetch,config.VOICE_STT_FALLBACK==='true'),store:taskStore.voice,maxSeconds:config.VOICE_MAX_SECONDS,maxBytes:config.VOICE_MAX_BYTES,converter:config.VOICE_CONVERTER_EXECUTABLE,secrets}}:{}) }) : undefined;
 const voiceMaintenance=setInterval(()=>{if(config.VOICE_ENABLED==='true')void Promise.all([cleanupVoiceTemporaryFiles(),taskStore?.voice.prune(config.VOICE_RETENTION_DAYS,config.AGENT_ID)]).catch(()=>app.log.warn('Voice retention cleanup pending'));},3600000);voiceMaintenance.unref();
 let notifying = false;
 const notificationTimer = setInterval(() => {
@@ -44,8 +50,8 @@ async function stop() {
   if (stopping) return;
   stopping = true;
   clearInterval(notificationTimer);clearInterval(voiceMaintenance);
-  if (bot?.isRunning()) await bot.stop();
-  await bot?.closeInputs();
+  await loop?.close();
+  if (bot?.isRunning()) await bot.stop();await bot?.closeInputs();
   await app.close();
   await database?.end();
 }

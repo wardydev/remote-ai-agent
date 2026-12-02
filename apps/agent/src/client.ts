@@ -76,7 +76,7 @@ export function startAgent(config: AgentConfig, options: {
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));
@@ -92,6 +92,7 @@ export function startAgent(config: AgentConfig, options: {
         ws.close(1008, 'Invalid controller event'); return;
       }
       const event = parsed.data;
+      if(event.type==='inspection.request'){if(!registered||!tasks)return;void tasks.inspect(event.payload).then(payload=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'inspection.result',payload}));}).catch(()=>logger.warn('Inspection unavailable'));return;}
       if(event.type==='credential.request'){
         if(!registered||!tasks||!testingEnabled)return;
         const payload=event.payload;

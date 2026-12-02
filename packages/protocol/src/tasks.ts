@@ -11,6 +11,7 @@ export const taskPayloadSchema = z.object({
   action: taskActionSchema, projectId: resourceId, scriptId: resourceId,
   configRevision: z.string().regex(/^[a-f0-9]{64}$/), lines: z.number().int().min(1).max(100).default(50),
   plan: z.array(resourceId).min(1).max(16).optional(),
+  confirmationRequired:z.literal(true).optional(),
   conversationContext:z.string().max(6000).optional(),
   prompt: z.string().min(1).max(2000).optional(),
   scriptRequest:scriptRequestSchema.optional(), scriptProposal:scriptProposalSchema.optional(),
@@ -68,6 +69,7 @@ export function payloadHash(payload: TaskPayload): string {
   if (payload.plan || payload.prompt) values.push(payload.plan ?? null,payload.prompt ?? null);
   if (payload.inputSource || payload.voiceMessageId) values.push(payload.inputSource ?? null,payload.voiceMessageId ?? null);
   if (payload.proposalId || payload.testId || payload.credentialId) values.push(payload.proposalId??null,payload.proposalHash??null,payload.testId??null,payload.credentialId??null,payload.credentialVersion??null,payload.approvedPlan??null,payload.testDescription??null);
+  if(payload.confirmationRequired)values.push(true);
   if(payload.conversationContext)values.push(payload.conversationContext);
   if(payload.scriptRequest||payload.scriptProposal)values.push(payload.scriptRequest??null,payload.scriptProposal??null);
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
@@ -90,7 +92,7 @@ export function approvalSignature(task: ScriptTask, secret: string): string {
     payloadHash(task.payload), task.approval?.id, task.approval?.expiresAt])).digest('hex');
 }
 export function validApproval(task: ScriptTask, secret: string, now = Date.now()): boolean {
-  if (!task.approval) return !needsApproval(task.payload.action);
+  if (!task.approval) return !needsApproval(task.payload.action)&&!task.payload.confirmationRequired;
   if (!task.approval || Date.parse(task.approval.expiresAt) <= now || Date.parse(task.expiresAt) <= now
     || Date.parse(task.approval.expiresAt) > Date.parse(task.expiresAt)) return false;
   return timingSafeEqual(Buffer.from(task.approval.signature, 'hex'), Buffer.from(approvalSignature(task, secret), 'hex'));

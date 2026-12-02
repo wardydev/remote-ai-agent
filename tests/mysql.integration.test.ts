@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { config as loadEnv } from 'dotenv';
 import { createDatabase, migrateDatabase, verifyDatabase } from '../apps/controller/src/database.js';
+import { MySqlLoopStore } from '../apps/controller/src/loop-store.js';
 import { MySqlTaskStore } from '../apps/controller/src/task-store.js';
 import { validApproval,registryChangeSchema, type TaskPayload } from '../packages/protocol/src/index.js';
 
@@ -33,12 +34,24 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
       await pool.execute('DELETE FROM raa_codex_auth_state WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_dialogue_messages WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_dialogue_state WHERE agent_id=?',[agentId]);
+      await pool.execute('DELETE s FROM raa_agent_steps s JOIN raa_agent_runs r ON r.id=s.run_id WHERE r.agent_id=?',[agentId]);
+      await pool.execute('DELETE FROM raa_agent_runs WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_tasks WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_registry_changes WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_scripts WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_projects WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_agents WHERE id=?',[agentId]);
     } finally { await pool.end(); }
+  });
+  it('journals loop steps durably, deduplicates delivery, scopes details and interrupts without replay',async()=>{
+    const journal=new MySqlLoopStore(pool);const key='loop-test:'+randomUUID();
+    const first=await journal.begin(actor,agentId,'poc',key);expect(first.fresh).toBe(true);
+    await journal.step(first.run.id,1,'files',{query:'semrush'});
+    expect((await new MySqlLoopStore(pool).begin(actor,agentId,'poc',key)).fresh).toBe(false);
+    expect(await journal.detail(first.run.id,'999',agentId)).toBeUndefined();
+    await journal.recover(agentId,actor);
+    expect((await journal.begin(actor,agentId,'poc',key)).run.status).toBe('interrupted');
+    expect(await journal.detail(first.run.id,actor,agentId)).toContain('started');
   });
   it('deduplicates concurrent submissions, serializes mutations, and recovers without blind replay', async () => {
     const key = 'test:' + randomUUID();

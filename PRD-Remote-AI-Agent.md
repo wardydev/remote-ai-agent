@@ -147,7 +147,7 @@ interface CodingProvider {
 }
 ```
 
-Intent model tidak memiliki akses shell, tools eksekusi, credential, source code atau full logs. Berikan hanya transcript, konteks minimal, target IDs dan daftar intent yang relevan. Output model adalah proposal, bukan authorization.
+Router intent lama menerima transcript, konteks minimal, target IDs dan daftar intent. Agent loop percakapan menerima tool results berupa metadata serta cuplikan source/log publik yang disanitasi. Ia dapat mengusulkan tool terkontrol untuk pemeriksaan dan menyiapkan aksi; tidak memiliki shell bebas atau akses credential. Output model adalah proposal, bukan authorization. Start/stop/restart langsung hanya jika pesan owner dan target lolos validasi deterministik; target hasil tebakan meminta konfirmasi terikat payload. Workflow coding/testing tetap memakai persetujuan yang sudah ditentukan. Lihat [panduan agent loop](docs/agent-loop.md) untuk aktivasi, batas, journal migration 7, dan pengujian.
 
 ## 6. Intent and approval policy
 

@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { ControllerConfig } from './config.js';
 import { AgentRegistry } from './agents.js';
 import { UsageService } from './usage.js';
+import{InspectionService}from'./inspection.js';
 import { CredentialService } from './credentials.js';
 import { TaskService } from './tasks.js';
 import type { TaskStore } from './task-store.js';
@@ -33,6 +34,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   };
   const usage = new UsageService(registry,send);
   const tasks = taskStore ? new TaskService(taskStore,registry,config.AGENT_ID,config.AGENT_TOKEN,send,config.TELEGRAM_OWNER_ID) : undefined;
+  const inspection=tasks?new InspectionService(tasks,config.TELEGRAM_OWNER_ID??'',send):undefined;
   const credentials=tasks?new CredentialService(tasks,config.TELEGRAM_OWNER_ID??'',send):undefined;
   const registryManagement = taskStore ? new RegistryManagement(taskStore,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID ?? '',send) : undefined;
   const telemetry = new TelemetryCache();
@@ -84,6 +86,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         if (Math.abs(Date.now() - Date.parse(event.timestamp)) > 120_000) {
           ws.close(1008, 'Stale timestamp'); return;
         }
+        if(event.type==='inspection.result'){if(registered&&sockets.get(agentId)===ws)inspection?.result(event.payload);return;}
         if (event.type === 'agent.register') {
           if (registered) { ws.close(1008, 'Already registered'); return; }
           registered = true;
@@ -160,7 +163,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   });
 
   app.addHook('onClose', async () => {
-    usage.close();credentials?.close();
+    usage.close();credentials?.close();inspection?.close();
     clearInterval(taskTimer);
     clearInterval(registryTimer);
     clearInterval(authTimer);await codexAuth?.close();
@@ -169,5 +172,5 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
   });
-  return { app, registry, usage, tasks,registryManagement,telemetry,codexAuth,credentials };
+  return { app, registry, usage, tasks,registryManagement,telemetry,codexAuth,inspection,credentials };
 }

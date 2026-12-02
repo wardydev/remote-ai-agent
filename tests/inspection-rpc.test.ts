@@ -1,0 +1,8 @@
+import {describe,it,expect,vi} from 'vitest';
+import {InspectionService} from '../apps/controller/src/inspection.js';
+import type {TaskService} from '../apps/controller/src/tasks.js';
+function fixture(){const tasks={agentId:'rdp-01',capability:vi.fn(()=>true),store:{activeProject:vi.fn(async()=> 'demo')}};const send=vi.fn(()=>true);const broker=new InspectionService(tasks as unknown as TaskService,'123',send);return{tasks,send,broker};}
+describe('inspection RPC ownership and correlation',()=>{
+ it('checks active project/capability before sending',async()=>{const f=fixture();await expect(f.broker.request({projectId:'other',operation:'list_files',line:1})).rejects.toThrow('PROJECT_CHANGED');expect(f.send).not.toHaveBeenCalled();f.tasks.capability.mockReturnValue(false);await expect(f.broker.request({projectId:'demo',operation:'list_files',line:1})).rejects.toThrow('INSPECTION_UNAVAILABLE');});
+ it('accepts only the matching request and project, and closes pending reads without replay',async()=>{const f=fixture();const pending=f.broker.request({projectId:'demo',operation:'list_files',line:1});await Promise.resolve();const message=f.send.mock.calls[0] as unknown as [string,{payload:{id:string}}];const id=message[1].payload.id;f.broker.result({id,projectId:'other',ok:true,code:'OK',text:'wrong'});f.broker.result({id,projectId:'demo',ok:true,code:'OK',text:'correct'});expect((await pending).text).toBe('correct');const second=f.broker.request({projectId:'demo',operation:'list_files',line:1});await Promise.resolve();const rejection=expect(second).rejects.toThrow('INSPECTION_UNAVAILABLE');f.broker.close();await rejection;expect(f.send).toHaveBeenCalledTimes(2);});
+});

@@ -1,0 +1,8 @@
+import{randomUUID}from'node:crypto';import{inspectionRequestSchema,type InspectionRequest,type InspectionResult}from'@remote/protocol';import type{TaskService}from'./tasks.js';
+export class InspectionService{
+ private pending=new Map<string,{project:string;resolve:(value:InspectionResult)=>void;reject:()=>void;timer:ReturnType<typeof setTimeout>}>();
+ constructor(private tasks:TaskService,private actor:string,private send:(id:string,message:object)=>boolean){}
+ async request(input:Omit<InspectionRequest,'id'|'actorId'>){if(!this.tasks.capability('project.inspect')||this.pending.size>=4)throw new Error('INSPECTION_UNAVAILABLE');if(await this.tasks.store.activeProject?.(this.actor,this.tasks.agentId)!==input.projectId)throw new Error('PROJECT_CHANGED');const payload=inspectionRequestSchema.parse({...input,id:randomUUID(),actorId:this.actor});return new Promise<InspectionResult>((resolve,reject)=>{const fail=()=>reject(new Error('INSPECTION_UNAVAILABLE'));const timer=setTimeout(()=>{this.pending.delete(payload.id);fail();},12000);this.pending.set(payload.id,{project:payload.projectId,resolve,reject:fail,timer});if(!this.send(this.tasks.agentId,{version:1,messageId:randomUUID(),agentId:this.tasks.agentId,timestamp:new Date().toISOString(),type:'inspection.request',payload})){clearTimeout(timer);this.pending.delete(payload.id);fail();}});}
+ result(value:InspectionResult){const pending=this.pending.get(value.id);if(!pending||value.projectId!==pending.project)return;clearTimeout(pending.timer);this.pending.delete(value.id);pending.resolve(value);}
+ close(){for(const item of this.pending.values()){clearTimeout(item.timer);item.reject();}this.pending.clear();}
+}

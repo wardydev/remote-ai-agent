@@ -46,6 +46,7 @@ export interface TaskStore {
   discussionTarget?(actor:string,agent:string,project:string):Promise<string|undefined>;
   activeProject?(actorId: string,agentId: string): Promise<string | undefined>;
   useProject?(actorId: string,agentId: string,projectId: string): Promise<void>;
+  linkResultMessage?(id:string,actorId:string,chatId:string,messageId:number,version:number):Promise<void>;
   taskByMessage?(actorId: string,chatId: string,messageId: number): Promise<TaskRecord | undefined>;
   cancel?(id: string,actorId: string): Promise<boolean>;
   cancellations?(agentId: string,actorId?: string): Promise<Array<{ id: string; actorId: string }>>;
@@ -113,11 +114,11 @@ export class MySqlTaskStore implements TaskStore {
         if(!parent||parent.cancelRequested||parent.status!=='completed'||!isDeepStrictEqual(parent.result?.proposal,payload.approvedPlan))throw new Error('PLAN_UNAVAILABLE');
       }
       const id = randomUUID(); const now = Date.now(); const expires = now + (['code','verify','service-test','discard','script-run','apply','rollback'].includes(payload.action)?600_000:120_000);
-      const status = needsApproval(payload.action) ? 'awaiting_approval' : 'queued';
+      const status = (needsApproval(payload.action)||payload.confirmationRequired) ? 'awaiting_approval' : 'queued';
       await c.execute('INSERT INTO raa_tasks(id,actor_id,agent_id,project_id,script_id,action,payload_json,status,idempotency_key,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
         [id,actorId,agentId,payload.projectId,payload.scriptId,payload.action,JSON.stringify(payload),status,key,expires,now,now]);
       let approvalId: string | undefined;
-      if (needsApproval(payload.action)) {
+      if (needsApproval(payload.action)||payload.confirmationRequired) {
         approvalId = randomUUID();
         await c.execute('INSERT INTO raa_approvals(id,task_id,actor_id,payload_hash,status,expires_at) VALUES(?,?,?,?,?,?)', [approvalId,id,actorId,payloadHash(payload),'pending',expires]);
       }
@@ -170,7 +171,7 @@ export class MySqlTaskStore implements TaskStore {
       if (!rows[0]) return;
       const row = record(rows[0]);
       const task: ScriptTask = taskForAgent({ id: row.id,actorId: row.actorId,expiresAt: new Date(row.expiresAt).toISOString(),payload: row.payload });
-      if (needsApproval(row.payload.action)) {
+      if (needsApproval(row.payload.action)||row.payload.confirmationRequired) {
         const [approvals] = await c.execute<RowDataPacket[]>('SELECT * FROM raa_approvals WHERE task_id=?', [row.id]);
         const approval = approvals[0];
         if (!approval || approval.status !== 'consumed' || Number(approval.expires_at) <= Date.now() || approval.payload_hash !== payloadHash(row.payload)) {
@@ -221,6 +222,9 @@ export class MySqlTaskStore implements TaskStore {
   }
   async notifyTarget(id: string, actor: string, chatId: string, messageId: number): Promise<void> {
     await this.pool.execute('UPDATE raa_tasks SET notify_chat_id=?,notify_message_id=? WHERE id=? AND actor_id=?', [chatId,messageId,id,actor]);
+  }
+  async linkResultMessage(id:string,actor:string,chatId:string,messageId:number,version:number):Promise<void>{
+    await this.pool.execute('UPDATE raa_tasks SET notify_chat_id=?,notify_message_id=?,notified_version=GREATEST(notified_version,?) WHERE id=? AND actor_id=?',[chatId,messageId,version,id,actor]);
   }
   async notifications(): Promise<TaskRecord[]> {
     const [rows] = await this.pool.query<RowDataPacket[]>("SELECT * FROM raa_tasks WHERE notify_chat_id IS NOT NULL AND notify_message_id IS NOT NULL AND notification_version>notified_version AND status<>'awaiting_approval' ORDER BY updated_at LIMIT 10");

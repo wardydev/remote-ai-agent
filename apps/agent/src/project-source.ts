@@ -24,15 +24,15 @@ export function projectInventory(root: string): string[] {
 export function selectSource(root: string, candidates: string[], question: string, preferred: string[] = [], secrets: string[] = [], strict = false): Record<string,string> {
   const terms = question.toLowerCase().match(/[a-z0-9_-]{3,}/g) ?? [];
   const score = (file: string) => (question.toLowerCase().includes(file.toLowerCase()) ? 100 : 0) + terms.reduce((sum,term)=>sum+(file.toLowerCase().includes(term)?5:0),0) + (preferred.includes(file)?2:0) + (/^(?:package\.json|app\.[cm]?js|server\.[cm]?js)$/.test(file)?1:0);
-  const selected: Record<string,string> = {}; let total = 0;
+  const selected: Record<string,string> = {};
   for (const file of [...new Set(candidates)].filter(publicSource).sort((a,b)=>score(b)-score(a)||a.localeCompare(b))) {
     const target = path.join(root,file); const stat = lstatSync(target);
     const canonical = realpathSync(target); const relative=path.relative(root,canonical);
     if (!stat.isFile() || stat.isSymbolicLink() || relative.startsWith('..') || path.isAbsolute(relative) || stat.size>49152) continue;
     const text=readFileSync(canonical,'utf8');if(text.includes('\0'))continue;
     const redacted=redactText(text,secrets);if(strict&&redacted!==text)continue;
-    if(total+Buffer.byteLength(redacted)>131072)continue;
-    selected[file]=redacted;total+=Buffer.byteLength(redacted);if(Object.keys(selected).length>=20)break;
+    if(Buffer.byteLength(JSON.stringify({...selected,[file]:redacted}))>131072)continue;
+    selected[file]=redacted;if(Object.keys(selected).length>=20)break;
   }
   return selected;
 }

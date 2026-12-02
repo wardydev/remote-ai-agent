@@ -1,0 +1,13 @@
+import {afterEach,describe,it,expect} from 'vitest';
+import {mkdtempSync,mkdirSync,writeFileSync,symlinkSync,rmSync,realpathSync} from 'node:fs';
+import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
+import {ScriptRegistry} from '../apps/agent/src/script-registry.js';
+import {inspectProject} from '../apps/agent/src/inspection.js';
+import {inspectionRequestSchema} from '../packages/protocol/src/index.js';
+const roots:string[]=[];afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});});
+function fixture(){const root=realpathSync(mkdtempSync(path.join(os.tmpdir(),'loop-inspection-')));roots.push(root);mkdirSync(path.join(root,'app'));writeFileSync(path.join(root,'app/semrush.js'),'const provider="semrush";\nconst value="PRIVATE_SAMPLE_VALUE";');writeFileSync(path.join(root,'canva-cookies.json'),'{"cookie":"PRIVATE_SAMPLE_VALUE"}');writeFileSync(path.join(root,'.env'),'SECRET=PRIVATE_SAMPLE_VALUE');const registry=new ScriptRegistry('unused',{configRevision:1,allowedExecutables:[process.execPath],projects:[{id:'demo',name:'Demo',path:root,analysis:{enabled:true},scripts:[{id:'api',executable:process.execPath,args:['app/semrush.js'],workingDirectory:root,type:'long-running'}]}]});const inspect=(args:object)=>inspectProject(registry,inspectionRequestSchema.parse({id:randomUUID(),actorId:'123',projectId:'demo',...args}),['PRIVATE_SAMPLE_VALUE']);return{root,inspect};}
+describe('scoped project inspection',()=>{
+ it('finds cookie filenames as metadata and denies their content',()=>{const {inspect}=fixture();expect(inspect({operation:'list_files',query:'canva'}).text).toContain('canva-cookies.json [metadata saja]');expect(()=>inspect({operation:'read_file',path:'canva-cookies.json'})).toThrow();expect(inspect({operation:'list_files'}).text).not.toContain('.env');});
+ it('searches public source literally, numbers lines, and redacts evidence',()=>{const {inspect}=fixture();expect(inspect({operation:'search_code',query:'semrush'}).text).toContain('app/semrush.js:1');const read=inspect({operation:'read_file',path:'app/semrush.js',line:2});expect(read.text).toContain('2:');expect(read.text).not.toContain('PRIVATE_SAMPLE_VALUE');expect(inspect({operation:'search_code',query:'.*'}).text).toContain('Tidak ditemukan');});
+ it('refuses symlinks, traversal and unknown projects',()=>{const {root,inspect}=fixture();symlinkSync(path.join(root,'app'),path.join(root,'alias'));expect(inspect({operation:'read_file',path:'alias/semrush.js'}).code).toBe('DENIED');expect(()=>inspect({operation:'read_file',path:'../outside.js'})).toThrow();expect(inspect({operation:'read_file',path:'app/semrush.js',projectId:'other'}).ok).toBe(false);});
+});

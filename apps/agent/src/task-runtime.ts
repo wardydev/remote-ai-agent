@@ -1,4 +1,6 @@
 import path from 'node:path';
+import{inspectProject}from'./inspection.js';
+import type{InspectionRequest,InspectionResult}from'@remote/protocol';
 import { ScriptExecution } from './script-execution.js';
 import { CodeWorkflow } from './code-workflow.js';
 import { CredentialVault } from './credential-vault.js';
@@ -14,6 +16,7 @@ import { observeManagedProcess } from './process-observation.js';
 import { CodexAuthCoordinator } from './codex-auth.js';
 
 export class AgentTaskRuntime {
+  private readonly knownSecrets:string[];
   readonly registry: ScriptRegistry;
   readonly ledger: ExecutionLedger;
   readonly auth?:CodexAuthCoordinator;
@@ -32,6 +35,7 @@ export class AgentTaskRuntime {
     this.registry = new ScriptRegistry(registryFile);
     this.ledger = new ExecutionLedger(path.join(directory,'agent.sqlite'));
     const secrets = Object.entries(process.env).filter(([key]) => /TOKEN|PASSWORD|SECRET|API_KEY/i.test(key)).map(([,value]) => value ?? '');
+    this.knownSecrets=secrets;
     const logs = new WorkerLogs(path.join(directory,'logs'),secrets);
     this.analysis = new CodexAnalysis(this.registry,this.ledger,logs,directory,secrets,codexExecutable,undefined,undefined,()=>this.auth?{generation:this.auth.state().generation,credentialStore:this.auth.credentialStore}:undefined);
     if(authOptions?.enabled)this.auth=new CodexAuthCoordinator(this.ledger,secret,{executable:codexExecutable,quiesceUsage:authOptions.quiesceUsage});
@@ -47,6 +51,7 @@ export class AgentTaskRuntime {
     },5000);
     this.leaseTimer.unref();
   }
+  async inspect(request:InspectionRequest):Promise<InspectionResult>{if(this.stopped||!await this.privacyReady)return{id:request.id,projectId:request.projectId,ok:false,code:'DENIED',text:'Storage/redaksi belum siap.'};return inspectProject(this.registry,request,this.knownSecrets);}
   execute(task: ScriptTask): void {
     if (this.stopped) return;
     if(['analyze','plan','code','script-plan'].includes(task.payload.action)&&this.auth?.blocksAnalysis()){

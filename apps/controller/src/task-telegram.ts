@@ -7,7 +7,7 @@ import type { TaskRecord } from './task-store.js';
 
 export function workflowKeyboard(task:TaskRecord):InlineKeyboard|undefined {
   if(task.cancelRequested)return;
-  if(task.status==='awaiting_approval'&&task.approvalId)return new InlineKeyboard().text(task.payload.action==='script-run'?'Setujui Eksekusi Script':task.payload.action==='code'?'Setujui & Mulai Coding':task.payload.action==='service-test'?'Setujui Pengujian':'Setujui Verifikasi',`ap:${task.approvalId}:yes`).text('Tolak',`ap:${task.approvalId}:no`);
+  if(task.status==='awaiting_approval'&&task.approvalId)return new InlineKeyboard().text(task.payload.action==='script-run'?'Setujui Eksekusi Script':task.payload.action==='code'?'Setujui & Mulai Coding':task.payload.action==='service-test'?'Setujui Pengujian':task.payload.confirmationRequired?'Konfirmasi '+task.payload.action:'Setujui Verifikasi',`ap:${task.approvalId}:yes`).text('Tolak',`ap:${task.approvalId}:no`);
   if(task.status==='completed'&&task.result?.code==='SCRIPT_PLAN_READY')return new InlineKeyboard().text('Tinjau Eksekusi Script',`sr:${task.id}`);
   if(task.status==='completed'&&task.result?.code==='CHANGE_APPLIED')return new InlineKeyboard().text('Tinjau Pemulihan Kode',`wf:${task.id}:rollback`);
   if(task.status==='completed'&&task.result?.code==='PLAN_READY')return new InlineKeyboard().text('Tinjau approval coding',`wf:${task.id}:code`);

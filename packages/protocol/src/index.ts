@@ -1,3 +1,5 @@
+import{inspectionRequestSchema,inspectionResultSchema}from'./inspection.js';
+export * from './inspection.js';
 import { credentialRequestSchema,credentialResultSchema } from './workflows.js';
 export * from './workflows.js';
 import { z } from 'zod';
@@ -65,11 +67,11 @@ const envelope = {
   agentId: agentIdSchema,
   timestamp: z.string().datetime(),
 };
-export const agentEventSchema = z.discriminatedUnion('type', [
+export const agentEventSchema = z.discriminatedUnion('type', [z.object({...envelope,type:z.literal('inspection.result'),payload:inspectionResultSchema}).strict(),
   z.object({...envelope,type:z.literal('credential.result'),payload:credentialResultSchema}).strict(),
   z.object({ ...envelope, type: z.literal('agent.register'), payload: z.object({
     agentVersion: z.literal('0.1.0'), metrics: metricsSchema,
-    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry','codex.auth','code.workflow','service.testing','script.oneshot'])).min(1).max(9),
+    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry','codex.auth','code.workflow','service.testing','script.oneshot','project.inspect'])).min(1).max(10),
   }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('agent.heartbeat'), payload: z.object({ metrics: metricsSchema }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('codex.usage.result'), payload: z.object({
@@ -84,7 +86,7 @@ export const agentEventSchema = z.discriminatedUnion('type', [
   z.object({ ...envelope,type:z.literal('codex.auth.snapshot'),payload:z.object({state:codexAuthStateSchema,activeOperationId:z.string().uuid().optional(),notFound:z.array(z.string().uuid()).max(10)}).strict() }).strict(),
 ]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
-export const controllerEventSchema = z.discriminatedUnion('type', [z.object({...envelope,type:z.literal('credential.request'),payload:credentialRequestSchema}).strict(),z.object({
+export const controllerEventSchema = z.discriminatedUnion('type', [z.object({...envelope,type:z.literal('inspection.request'),payload:inspectionRequestSchema}).strict(),z.object({...envelope,type:z.literal('credential.request'),payload:credentialRequestSchema}).strict(),z.object({
   ...envelope,
   type: z.literal('agent.registered'),
   payload: z.object({ heartbeatMs: z.literal(15_000) }).strict(),

@@ -15,7 +15,7 @@ Modul [Akun Codex](docs/codex-account.md) menambahkan login/ganti akun ChatGPT m
 - Konfigurasi lokal, generator token, import credential opsional, pemeriksaan environment/MySQL tanpa perubahan database.
 - Worker dummy PHP/Node.js tanpa akses produksi serta contoh registry Windows.
 
-Durable task queue MySQL, ledger SQLite, supervisor script terdaftar, kontrol start/stop/restart langsung untuk target jelas, dan command worker tersedia di balik konfigurasi aktivasi. Integrasi intent DeepInfra, dependency API/PHP, dan investigasi Codex read-only tersedia pada [panduan integrasi AI](docs/ai-integration.md). Voice note tersedia melalui [panduan voice](docs/voice.md), dengan transkripsi DeepInfra dan routing yang sama seperti teks. Perubahan kode otomatis belum diimplementasikan. Presence koneksi tetap dipulihkan saat Agent register kembali.
+Durable task queue MySQL, ledger SQLite, supervisor script terdaftar, kontrol start/stop/restart langsung untuk target jelas, dan command worker tersedia di balik konfigurasi aktivasi. Integrasi intent DeepInfra, dependency API/PHP, dan investigasi Codex read-only tersedia pada [panduan integrasi AI](docs/ai-integration.md). Voice note tersedia melalui [panduan voice](docs/voice.md), dengan transkripsi DeepInfra dan routing yang sama seperti teks. Perbaikan minor tersedia melalui workflow rencana dan approval. Presence koneksi tetap dipulihkan saat Agent register kembali.
 
 ## Setup lokal
 
@@ -107,3 +107,5 @@ Test meliputi autentikasi owner/Agent, transport aman, batas protocol, stale pre
 Lihat [checklist Phase 0](docs/phase-0.md) untuk status dan gate sebelum melanjutkan. Detail rancangan penuh berada di [PRD](PRD-Remote-AI-Agent.md).
 
 Referensi implementasi: [ws authentication/upgrade](https://github.com/websockets/ws/blob/master/README.md#client-authentication), [grammY long polling](https://grammy.dev/guide/deployment-types), [mysql2 promise connection](https://sidorares.github.io/node-mysql2/docs/examples/connections/create-connection), [ngrok WebSocket](https://ngrok.com/docs/gateway/endpoints/http).
+
+Percakapan Kids memakai [agent loop LLM](docs/agent-loop.md) dengan tool status/log, pencarian source publik, investigasi Codex, progres, dan jawaban ringkas. Aktivasi terbaru memerlukan migration 7 serta pembaruan Controller dan Agent sekali.

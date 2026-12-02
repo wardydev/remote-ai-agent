@@ -1,3 +1,5 @@
+import type{AgentLoop}from'./agent-loop.js';
+import {detailKeyboard}from'./task-telegram.js';
 import { scriptPrompt } from './script-prompts.js';
 import { randomUUID,createHash } from 'node:crypto';
 import { matchScriptLabels } from './script-matching.js';
@@ -16,7 +18,7 @@ export interface AiRouter {
  generation(actor:string):number;
  close():Promise<void>;
 }
-export function installAiCommands(bot: Bot,options: { tasks?: TaskService; credentials?:CredentialService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[];systemInput?:(ctx:Context,text:string)=>Promise<boolean> }): AiRouter {
+export function installAiCommands(bot: Bot,options: { loop?:AgentLoop; tasks?: TaskService; credentials?:CredentialService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[];systemInput?:(ctx:Context,text:string)=>Promise<boolean> }): AiRouter {
   const pending = new Map<string,{ text: string; attempts: number; projectId: string; revision: string; expiresAt: number; input?:TaskInput; question:string }>();
   const busy = new Set<string>();
   let closed=false;const work=new Set<Promise<void>>();
@@ -96,6 +98,8 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
       await ctx.reply(code==='AMBIGUOUS_SCRIPT'?'Ada beberapa script yang dibahas. Balas pesan cara pakai script yang dipilih, atau sebut path script dan ID secara lengkap.':code==='NUMERIC_IDS_REQUIRED'?'Untuk eksekusi sekali jalan, sebut ID numerik terpisah spasi, misalnya: jalankan update-canva-login.js untuk ID 1 2 3. Flag, command shell dan argumen lain belum didukung.':code==='SCRIPT_GUIDE_UNAVAILABLE'?'Belum ada pembahasan script yang valid. Cari script dan jelaskan cara pakainya dahulu, atau sebut nama file pada permintaan eksekusi.':'Permintaan script belum dijadwalkan. Periksa Agent terbaru, akun Codex, project aktif, dan argumen. Tidak ada script yang dijalankan.');return true;
     }
   }
+  bot.callbackQuery(/^ld:([a-f0-9-]{36})$/i,async ctx=>{await ctx.answerCallbackQuery();const detail=await options.loop?.details(ctx.match[1]!,String(ctx.from.id));if(detail)await ctx.reply(detail);});
+  bot.command('cancelloop',async ctx=>{options.loop?.cancel(String(ctx.from!.id));await ctx.reply('Ok Dad, pembatalan pemeriksaan diminta. Task yang sudah diterima Agent perlu /cancel <task-id>; tidak ada rollback otomatis.');});
   bot.command('scriptinfo',ctx=>scriptDiscussion(ctx,ctx.match,undefined,'info'));
   bot.command('execscript',ctx=>scriptDiscussion(ctx,ctx.match,undefined,'prepare'));
   bot.command('projects',async ctx => {
@@ -147,8 +151,18 @@ export function installAiCommands(bot: Bot,options: { tasks?: TaskService; crede
     if(/\b(?:jangan|belum|tidak|stop)\s+(?:(?:mulai|lanjut|jalankan|gas)\s+)?(?:koding|coding|mengedit|edit\s+kode)\b|\b(?:analisis|diskusi|read[- ]only)\s+(?:saja|dulu)\b/i.test(text)){
       try{reset(actor);if(!options.tasks)throw new Error();await options.tasks.holdCoding(actor);await ctx.reply('Mode analisis. Rencana coding lama dan approval yang belum berjalan diblokir; coding aktif diminta berhenti. Perubahan yang sudah dibuat tidak dibatalkan otomatis.');
         const remainder=text.replace(/@codex/ig,'').replace(/(?:jangan|belum|tidak|stop)\s+(?:(?:mulai|lanjut|jalankan|gas)\s+)?(?:koding|coding|mengedit|edit\s+kode)(?:\s+dulu)?/ig,'').replace(/(?:analisis|diskusi|read[- ]only)\s+(?:saja|dulu)/ig,'').trim();
-        if(remainder.length>15)await diagnose(ctx,remainder,input,'plan');}
-      catch{await ctx.reply('Permintaan menahan coding belum tersimpan. Periksa /tasks; jangan menyetujui task lama.');}return;
+        if(!options.loop||remainder.length<=15){if(remainder.length>15)await diagnose(ctx,remainder,input,'plan');return;}}
+      catch{await ctx.reply('Permintaan menahan coding belum tersimpan. Periksa /tasks; jangan menyetujui task lama.');return;}
+    }
+    if(options.loop&&!text.startsWith('/')){
+      let messageId:number|undefined;let previous='';let changedAt=0;
+      try{const selected=await project(ctx);const replied=ctx.message?.reply_to_message?.message_id;const reference=replied?await selected.tasks.store.taskByMessage?.(actor,String(ctx.chat!.id),replied):undefined;
+        if(reference&&reference.payload.projectId!==selected.project.id){await ctx.reply('Dad, reply berasal dari project lain. Pilih project dahulu.');return;}
+        const message=await ctx.reply("Ok Dad, Kids cek sebentar.\nMemahami permintaan…");messageId=message.message_id;
+        const output=await options.loop.run({actor,project:selected.project.id,key:`telegram-loop:${actor}:${input?.voiceMessageId??ctx.update.update_id}`,text:text.replace(/^@codex\s*/i,''),replyTask:reference,voice:input},async label=>{if(label===previous||Date.now()-changedAt<900)return;previous=label;changedAt=Date.now();try{await ctx.api.editMessageText(String(ctx.chat!.id),messageId!,label);}catch{/* Progress delivery does not authorize or repeat a tool. */}});
+        try{await ctx.api.editMessageText(String(ctx.chat!.id),messageId,output.text,{reply_markup:output.task?detailKeyboard(output.task):output.runId?new InlineKeyboard().text('Detail pemeriksaan',`ld:${output.runId}`):undefined});}catch{messageId=(await ctx.reply(output.text,{reply_markup:output.task?detailKeyboard(output.task):output.runId?new InlineKeyboard().text('Detail pemeriksaan',`ld:${output.runId}`):undefined})).message_id;}
+        if(output.task){if(['awaiting_approval','queued','dispatched','accepted','running'].includes(output.task.status))await selected.tasks.store.notifyTarget(output.task.id,actor,String(ctx.chat!.id),messageId);else await selected.tasks.store.linkResultMessage?.(output.task.id,actor,String(ctx.chat!.id),messageId,output.task.version);}
+      }catch{await ctx.reply('Dad, Kids belum bisa memulai pemeriksaan. Pilih project melalui /projects; periksa database dan koneksi Agent.');}return;
     }
     const consent=/^(?:@codex\s+)?(?:oke[, ]+|ok[, ]+)?gas\s+(?:koding|coding)(?:\s+([a-f0-9-]{36}))?[.!]?$/i.exec(text);
     if(consent){

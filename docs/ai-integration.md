@@ -1,6 +1,6 @@
 # Integrasi AI dan kendali bot login
 
-Alur: Telegram owner → Controller lokal → DeepInfra untuk memahami intent → task MySQL → Agent Windows → proses terdaftar. Perintah `/run`, `/stop`, `/restart`, `/logs`, `/scripts`, `/codex`, dan `@codex` langsung menuju task tanpa DeepInfra. Source/log untuk investigasi dikirim ke Codex memakai login ChatGPT pada akun Windows Agent; DeepInfra hanya menerima instruksi Telegram yang disanitasi dan metadata target.
+Alur percakapan terbaru tersedia di [Kids agent loop](agent-loop.md): chat biasa/voice → loop LLM DeepInfra → tool terkontrol → Agent Windows/Codex → jawaban ringkas. Loop menerima cuplikan source/log publik yang disanitasi untuk menalar hasil pemeriksaan. Credential tidak diteruskan; file cookie hanya metadata. Command eksplisit tetap tersedia. Dengan loop dinonaktifkan, router intent lama memakai instruksi Telegram dan metadata target saja.
 
 ## Aktivasi Controller lokal
 

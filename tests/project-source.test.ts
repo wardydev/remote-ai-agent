@@ -17,6 +17,10 @@ describe('automatic project evidence and service discovery',()=>{
   const root=fixture();for(let i=0;i<25;i++)writeFileSync(path.join(root,`service-${i}.js`),'const n=1;');writeFileSync(path.join(root,'private.js'),"const password = 'SHOULD_NOT_SEND';");
   const files=selectSource(root,projectInventory(root),'service-24.js',[],[],true);expect(Object.keys(files)[0]).toBe('service-24.js');expect(Object.keys(files)).toHaveLength(20);expect(files).not.toHaveProperty('private.js');
  });
+ it('budgets the serialized source including escaped content to avoid SOURCE_LIMIT',()=>{
+  const root=fixture();for(let i=0;i<8;i++)writeFileSync(path.join(root,`escape-${i}.js`),'"\\'.repeat(20000));
+  const source=selectSource(root,projectInventory(root),'escape');expect(Object.keys(source).length).toBeGreaterThan(0);expect(Buffer.byteLength(JSON.stringify(source))).toBeLessThanOrEqual(131072);
+ });
  it('discovers loopback health and literal mounted Express routes without executing source or guessing parameterized routes',()=>{
   const root=fixture();mkdirSync(path.join(root,'app/check'),{recursive:true});
   writeFileSync(path.join(root,'app.js'),`const checkRoutes=require('./app/check/route'); app.use('/api',checkRoutes); app.get('/health',health);`);

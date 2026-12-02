@@ -1,0 +1,6 @@
+import{config as loadEnv}from'dotenv';import{DeepInfraLoopModel,loopTools}from'../apps/controller/src/loop-model.js';
+loadEnv({path:process.env.ENV_FILE??'.env'});
+if(!process.env.DEEPINFRA_API_KEY){console.error('LOOP_PROBE: API_KEY_MISSING');process.exitCode=1;}else try{
+ const model=process.env.DEEPINFRA_INTENT_MODEL??'Qwen/Qwen3.6-35B-A3B';const result=await new DeepInfraLoopModel(process.env.DEEPINFRA_API_KEY,model).turn([{role:'system',content:'Compatibility test only. Call files with operation list_files and query semrush. Do not answer with prose. No tools will be executed.'},{role:'user',content:'Find the Semrush source filenames.'}],loopTools,new AbortController().signal);
+ const ready=result.call?.name==='files';console.log(JSON.stringify({model,toolCallingReady:ready,returnedTool:result.call?.name??null,noToolExecuted:true}));if(!ready)process.exitCode=1;
+}catch(error){const candidate=error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:(error as {cause?:{code?:string}}).cause?.code;const code=candidate&&/^[A-Z0-9_]+$/.test(candidate)?candidate:'PROVIDER_OR_NETWORK_UNAVAILABLE';console.error('LOOP_PROBE: '+code+'. No tool executed; raw error/credentials omitted.');process.exitCode=1;}
