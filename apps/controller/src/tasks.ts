@@ -1,5 +1,5 @@
 import {memoryContext,updateTopics} from './conversation-memory.js';
-import {kidsTask,type KidsSummarizer} from './kids.js';
+import {kidsTask,kidsVoice,type KidsSummarizer} from './kids.js';
 import { taskForAgent } from './task-wire.js';
 import { randomUUID } from 'node:crypto';
 import { MAX_PAYLOAD_BYTES, stopPlan, taskPayloadSchema, type RegistrySnapshot, type TaskEventPayload, type TaskPayload,scriptRequestSchema, type ScriptRequest } from '@remote/protocol';
@@ -46,7 +46,7 @@ export class TaskService {
     const base=kidsTask(task);if(!this.summarizer||task.status!=='completed'||!['ANALYSIS_COMPLETED','SCRIPT_INFO'].includes(task.result?.code??'')||(task.result?.text?.length??0)<1000)return base;
     const key=task.id+':'+task.version;const cached=this.summaries.get(key);if(cached)return cached;
     const pending=this.summaryPending.get(key);if(pending)return pending;
-    const work=(async()=>{let text=base;try{const summary=await this.summarizer!(task.result!.text!);text=`Dad, pemeriksaan ${task.payload.projectId}/${task.payload.scriptId} selesai.\nRingkasan AI:\n${summary}\nLaporan asli tersedia di Detail.`;}catch{}if(this.summaries.size>100)this.summaries.clear();this.summaries.set(key,text);return text;})();
+    const work=(async()=>{let text=base;try{const summary=kidsVoice(await this.summarizer!(task.result!.text!));text=`${summary}\nDetail pemeriksaan ${task.payload.projectId}/${task.payload.scriptId} tersedia lewat tombol di bawah.`;}catch{}if(this.summaries.size>100)this.summaries.clear();this.summaries.set(key,text);return text;})();
     this.summaryPending.set(key,work);try{return await work;}finally{this.summaryPending.delete(key);}
   }
   authGuard?:()=>Promise<boolean>;

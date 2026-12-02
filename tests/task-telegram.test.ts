@@ -49,6 +49,12 @@ describe('task Telegram commands with fake delivery', () => {
     expect(run).toHaveBeenCalledOnce();expect(run.mock.calls[0]?.[0]).toMatchObject({project:'bot-check',text:'analisis kenapa semrush error'});
     expect(f.calls.filter(call=>call.method==='sendMessage')).toHaveLength(1);expect(f.calls.at(-1)?.payload.text).toContain('pattern Semrush');expect(f.service.submit).not.toHaveBeenCalled();
   });
+  it('uses HTML for final edits and fallback sends without exposing Markdown or trusting source HTML',async()=>{
+    const run=vi.fn(async()=>({text:'Dad, **Status:** `bot-login`\n* Log berisi <script> & teks.'}));const f=fixture(undefined,{run} as unknown as AgentLoop);
+    await sequence(f)('cek log bot login');const final=f.calls.at(-1)!;expect(final.payload.parse_mode).toBe('HTML');expect(final.payload.text).toContain('<b>Status:</b> <code>bot-login</code>');expect(final.payload.text).toContain('• Log berisi &lt;script&gt; &amp; teks.');expect(final.payload.text).not.toContain('**');
+    const g=fixture(undefined,{run} as unknown as AgentLoop);g.bot.api.config.use(async(prev,method,payload,signal)=>{if(method==='editMessageText')throw new Error('delivery unavailable');return prev(method,payload,signal);});
+    await sequence(g)('cek log bot login');expect(g.calls.at(-1)?.method).toBe('sendMessage');expect(g.calls.at(-1)?.payload.parse_mode).toBe('HTML');
+  });
   it('links a completed read result for reply context without replacing the concise answer via notifications',async()=>{
     const run=vi.fn();const f=fixture(undefined,{run} as unknown as AgentLoop);run.mockResolvedValue({text:'Dad, Semrush perlu diperiksa.',task:{...f.task,status:'completed'}});
     await sequence(f)('cek log multi check');expect(f.service.store.linkResultMessage).toHaveBeenCalledWith(f.task.id,'123','123',55,f.task.version);expect(f.service.store.notifyTarget).not.toHaveBeenCalled();
@@ -122,6 +128,11 @@ describe('task Telegram commands with fake delivery', () => {
     await deliverTaskNotifications(f.bot,service as unknown as TaskService,456);
     expect(f.calls).toEqual([]);
     expect(notified).toHaveBeenCalledWith(f.task.id,f.task.version);
+  });
+  it('renders asynchronous task summaries with HTML while escaping source content',async()=>{
+    const f=fixture();const result={...f.task,status:'completed' as const,result:{code:'ANALYSIS_COMPLETED' as const,text:'report'},notifyChatId:'123',notifyMessageId:55};
+    const service={store:{notifications:vi.fn(async()=>[result]),notified:vi.fn(async()=>{})},telegramText:vi.fn(async()=> 'Already checked, Dad. **Temuan:** `api` <unsafe> & hasil.')};
+    await deliverTaskNotifications(f.bot,service as unknown as TaskService,123);expect(f.calls[0]?.payload.parse_mode).toBe('HTML');expect(f.calls[0]?.payload.text).toContain('<b>Temuan:</b> <code>api</code> &lt;unsafe&gt; &amp; hasil.');expect(service.store.notified).toHaveBeenCalledWith(result.id,result.version);
   });
   it('bypasses intent for direct Codex questions and scopes the task to the registered target',async () => {
     const classify = vi.fn(); const f = fixture({ classify });

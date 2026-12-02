@@ -1,3 +1,5 @@
+import{FallbackLoopModel}from'./loop-fallback.js';
+import{FileLoopLogs}from'./loop-logs.js';
 import{AgentLoop}from'./agent-loop.js';
 import{MySqlLoopStore}from'./loop-store.js';
 import{DeepInfraLoopModel}from'./loop-model.js';
@@ -32,7 +34,10 @@ if(tasks&&config.DEEPINFRA_API_KEY)tasks.summarizer=deepInfraSummary(config.DEEP
 const intent = config.DEEPINFRA_INTENT_ENABLED === 'true' ? new DeepInfraIntent(config.DEEPINFRA_API_KEY!,config.DEEPINFRA_INTENT_MODEL,fetch,secrets) : undefined;
 const loopStore=database?new MySqlLoopStore(database):undefined;
 if(loopStore&&config.TELEGRAM_OWNER_ID)await loopStore.recover(config.AGENT_ID,config.TELEGRAM_OWNER_ID);
-const loop=tasks&&inspection&&loopStore&&config.AGENT_LOOP_ENABLED!=='false'&&config.DEEPINFRA_API_KEY&&(config.AGENT_LOOP_ENABLED==='true'||config.DEEPINFRA_INTENT_ENABLED==='true')?new AgentLoop(tasks,inspection,new DeepInfraLoopModel(config.DEEPINFRA_API_KEY,config.DEEPINFRA_INTENT_MODEL,secrets),loopStore,secrets):undefined;
+const loopLogs=new FileLoopLogs(config.AGENT_LOOP_LOG_DIR??fileURLToPath(new URL('../../../logs/agent-loop/',import.meta.url)),config.AGENT_LOOP_LOG_RETENTION_DAYS,secrets,()=>app.log.warn('Agent loop TXT logging unavailable; task execution is not retried.'),65536,1000,[config.DEEPINFRA_INTENT_MODEL,config.AGENT_LOOP_FALLBACK_MODEL]);
+const primaryLoopModel=config.DEEPINFRA_API_KEY?new DeepInfraLoopModel(config.DEEPINFRA_API_KEY,config.DEEPINFRA_INTENT_MODEL,secrets):undefined;
+const loopModel=primaryLoopModel&&config.AGENT_LOOP_FALLBACK_ENABLED==='true'?new FallbackLoopModel({name:config.DEEPINFRA_INTENT_MODEL,client:primaryLoopModel,timeoutMs:25000},{name:config.AGENT_LOOP_FALLBACK_MODEL,client:new DeepInfraLoopModel(config.DEEPINFRA_API_KEY!,config.AGENT_LOOP_FALLBACK_MODEL,secrets),timeoutMs:25000}):primaryLoopModel;
+const loop=tasks&&inspection&&loopStore&&config.AGENT_LOOP_ENABLED!=='false'&&config.DEEPINFRA_API_KEY&&(config.AGENT_LOOP_ENABLED==='true'||config.DEEPINFRA_INTENT_ENABLED==='true')?new AgentLoop(tasks,inspection,loopModel!,loopStore,secrets,loopLogs):undefined;
 const bot = config.TELEGRAM_ENABLED === 'true'
   ? createTelegramBot(config.TELEGRAM_BOT_TOKEN!, Number(config.TELEGRAM_OWNER_ID), registry, usage,
     { defaultAgentId: config.AGENT_ID, timezone: config.DISPLAY_TIMEZONE, tasks,credentials,intent,loop,defaultProjectId: config.DEFAULT_PROJECT_ID,model: config.DEEPINFRA_INTENT_MODEL,secrets,...(config.VOICE_ENABLED==='true'&&taskStore?{voice:{speech:new DeepInfraSpeech(config.DEEPINFRA_API_KEY!,config.VOICE_STT_MODEL,fetch,config.VOICE_STT_FALLBACK==='true'),store:taskStore.voice,maxSeconds:config.VOICE_MAX_SECONDS,maxBytes:config.VOICE_MAX_BYTES,converter:config.VOICE_CONVERTER_EXECUTABLE,secrets}}:{}) }) : undefined;

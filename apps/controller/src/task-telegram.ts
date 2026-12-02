@@ -1,9 +1,12 @@
+import{telegramHtml,escapeTelegramHtml}from'./telegram-format.js';
 import { InlineKeyboard, type Bot, type Context } from 'grammy';
 import { resourceId } from '@remote/protocol';
 import type { TaskService } from './tasks.js';
 import {kidsTask} from './kids.js';
 import { formatTask } from './tasks.js';
 import type { TaskRecord } from './task-store.js';
+
+function taskHtml(task:TaskRecord,text:string):string { return task.result?.code==='LOGS'?escapeTelegramHtml(text):telegramHtml(text); }
 
 export function workflowKeyboard(task:TaskRecord):InlineKeyboard|undefined {
   if(task.cancelRequested)return;
@@ -16,7 +19,7 @@ export function workflowKeyboard(task:TaskRecord):InlineKeyboard|undefined {
 export function detailKeyboard(task:TaskRecord):InlineKeyboard {const keyboard=workflowKeyboard(task);return (keyboard?keyboard.row():new InlineKeyboard()).text('Detail',`dt:${task.id}`);}
 export async function replyTask(ctx: Context,task: TaskRecord,tasks: TaskService): Promise<void> {
   const keyboard = detailKeyboard(task);
-  const message = await ctx.reply(kidsTask(task)+(tasks.memoryHealthy===false?'\nDad, konteks percakapan belum tersimpan. Periksa migrasi/koneksi MySQL; jangan mengandalkan konteks lama.':''),{ reply_markup: keyboard });
+  const message = await ctx.reply(taskHtml(task,kidsTask(task)+(tasks.memoryHealthy===false?'\nDad, konteks percakapan belum tersimpan. Periksa migrasi/koneksi MySQL; jangan mengandalkan konteks lama.':'')),{ parse_mode:'HTML',reply_markup: keyboard });
   await tasks.store.notifyTarget(task.id,String(ctx.from!.id),String(ctx.chat!.id),message.message_id);
 }
 
@@ -83,7 +86,7 @@ export function installTaskCommands(bot: Bot, tasks?: TaskService): void {
     try {
       const task = await tasks.approve(ctx.match[1]!,String(ctx.from.id),ctx.match[2] === 'yes');
       await ctx.answerCallbackQuery({ text: task ? `Task: ${task.status}` : 'Approval kedaluwarsa atau sudah digunakan.' });
-      if (task) await ctx.editMessageText(kidsTask(task), { reply_markup: detailKeyboard(task) });
+      if (task) await ctx.editMessageText(taskHtml(task,kidsTask(task)), { parse_mode:'HTML',reply_markup: detailKeyboard(task) });
     } catch { await ctx.answerCallbackQuery({ text: 'Approval belum diproses. Periksa koneksi Agent dan /tasks.' }); }
   });
 }
@@ -95,7 +98,7 @@ export async function deliverTaskNotifications(bot: Bot, tasks: TaskService, own
       continue;
     }
     try {
-      await bot.api.editMessageText(task.notifyChatId!,task.notifyMessageId!,await tasks.telegramText(task), { reply_markup: detailKeyboard(task) });
+      await bot.api.editMessageText(task.notifyChatId!,task.notifyMessageId!,taskHtml(task,await tasks.telegramText(task)), { parse_mode:'HTML',reply_markup: detailKeyboard(task) });
       await tasks.store.notified(task.id,task.version);
     } catch (error) {
       // A successful prior delivery whose DB acknowledgement failed is safe to

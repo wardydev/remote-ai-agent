@@ -1,3 +1,5 @@
+import{DEFAULT_LOOP_FALLBACK_MODEL}from'./loop-fallback.js';
+import {isAbsolute} from 'node:path';
 import { agentIdSchema, agentTokenSchema } from '@remote/protocol';
 import { z } from 'zod';
 
@@ -14,6 +16,10 @@ export const controllerConfigSchema = z.object({
   CODEX_AUTH_ENABLED:z.enum(['true','false']).default('false'),
   DASHBOARD_PASSWORD: z.string().max(256).optional(),
   DASHBOARD_ORIGIN: z.string().url().refine(value => { const url = new URL(value); return url.origin === value && !url.username && !url.password && (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))); }).optional(),
+  AGENT_LOOP_FALLBACK_ENABLED:z.enum(['true','false']).default('false'),
+  AGENT_LOOP_FALLBACK_MODEL:z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.:-]{1,160}$/).default(DEFAULT_LOOP_FALLBACK_MODEL),
+  AGENT_LOOP_LOG_DIR:z.string().min(1).refine(isAbsolute,'Absolute log directory required').optional(),
+  AGENT_LOOP_LOG_RETENTION_DAYS:z.coerce.number().int().min(1).max(30).default(7),
   AGENT_LOOP_ENABLED:z.enum(['true','false','auto']).default('auto'),
   DEEPINFRA_INTENT_ENABLED: z.enum(['true','false']).default('false'),
   DEEPINFRA_API_KEY: z.string().optional(),
@@ -32,6 +38,8 @@ export const controllerConfigSchema = z.object({
   }, 'Valid IANA timezone required'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 }).superRefine((config, ctx) => {
+  if(config.AGENT_LOOP_FALLBACK_ENABLED==='true'&&(config.AGENT_LOOP_ENABLED==='false'||(config.AGENT_LOOP_ENABLED==='auto'&&config.DEEPINFRA_INTENT_ENABLED!=='true')||!config.DEEPINFRA_API_KEY||config.TASKS_ENABLED!=='true'))ctx.addIssue({code:'custom',path:['AGENT_LOOP_FALLBACK_ENABLED'],message:'Active loop, tasks and key required'});
+  if(config.AGENT_LOOP_FALLBACK_ENABLED==='true'&&config.AGENT_LOOP_FALLBACK_MODEL===config.DEEPINFRA_INTENT_MODEL)ctx.addIssue({code:'custom',path:['AGENT_LOOP_FALLBACK_MODEL'],message:'Fallback must differ from primary'});
   if(config.AGENT_LOOP_ENABLED==='true'&&(!config.DEEPINFRA_API_KEY||config.TASKS_ENABLED!=='true'))ctx.addIssue({code:'custom',path:['AGENT_LOOP_ENABLED'],message:'Tasks and DeepInfra required'});
   if(config.VOICE_ENABLED==='true'&&(config.TELEGRAM_ENABLED!=='true'||config.TASKS_ENABLED!=='true'||config.DEEPINFRA_INTENT_ENABLED!=='true'||!config.DEEPINFRA_API_KEY))ctx.addIssue({code:'custom',path:['VOICE_ENABLED'],message:'Telegram, task persistence, DeepInfra key and intent required'});
   if(config.CODEX_AUTH_ENABLED==='true'&&(config.DASHBOARD_ENABLED!=='true'||config.TASKS_ENABLED!=='true'))ctx.addIssue({code:'custom',path:['CODEX_AUTH_ENABLED'],message:'Dashboard and task persistence required'});

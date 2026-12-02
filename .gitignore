@@ -16,3 +16,6 @@ config/projects.local.json.*
 *.sqlite-shm
 .DS_Store
 
+
+# Private Controller diagnostic TXT files
+logs/agent-loop/
