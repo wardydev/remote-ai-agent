@@ -1,3 +1,4 @@
+import { MySqlMiniStore } from '../apps/controller/src/mini-store.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { config as loadEnv } from 'dotenv';
@@ -24,6 +25,9 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
   afterAll(async () => {
     if (!pool) return;
     try {
+      await pool.execute('DELETE p FROM raa_mini_packets p JOIN raa_mini_sessions s ON s.id=p.session_id WHERE s.agent_id=?',[agentId]);
+      await pool.execute('DELETE c FROM raa_mini_commands c JOIN raa_mini_sessions s ON s.id=c.session_id WHERE s.agent_id=?',[agentId]);
+      await pool.execute('DELETE FROM raa_mini_sessions WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE e FROM raa_task_events e JOIN raa_tasks t ON t.id=e.task_id WHERE t.agent_id=?',[agentId]);
       await pool.execute('DELETE a FROM raa_approvals a JOIN raa_tasks t ON t.id=a.task_id WHERE t.agent_id=?',[agentId]);
       await pool.execute('DELETE a FROM raa_audit_logs a JOIN raa_tasks t ON t.id=a.task_id WHERE t.agent_id=?',[agentId]);
@@ -42,6 +46,20 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
       await pool.execute('DELETE FROM raa_projects WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_agents WHERE id=?',[agentId]);
     } finally { await pool.end(); }
+  });
+  it('persists encrypted Mini App packets with contiguous acks and command deduplication',async()=>{
+    const mini=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32)),id=randomUUID();await mini.create(id,'poc');
+    const command={id:randomUUID(),sessionId:id,projectId:'poc',actorId:actor,expiresAt:Date.now()+60000,action:'open' as const};
+    expect((await mini.command(command)).fresh).toBe(true);expect((await mini.command(command)).fresh).toBe(false);
+    await expect(mini.command({...command,action:'interrupt'})).rejects.toThrow('COMMAND_ID_CONFLICT');
+    const eventId=randomUUID(),packet={sessionId:id,sequence:2,eventId,part:1,parts:2,body:Buffer.from('private second').toString('base64')};
+    expect(await mini.packet(packet)).toBe(0);expect(await mini.packets(id,0)).toHaveLength(0);
+    expect(await mini.packet({...packet,sequence:1,part:0,body:Buffer.from('private first').toString('base64')})).toBe(2);
+    expect(await mini.packet(packet)).toBe(2);expect(await mini.packets(id,0)).toHaveLength(2);
+    expect(await new MySqlMiniStore(pool,'999',agentId,'ab'.repeat(32)).session(id)).toBeUndefined();
+    const [rows]=await pool.query<any[]>('SELECT encrypted_body FROM raa_mini_packets WHERE session_id=?',[id]);
+    expect(JSON.stringify(rows)).not.toContain('private');
+    expect((await new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32)).session(id))?.cursor).toBe(2);
   });
   it('journals loop steps durably, deduplicates delivery, scopes details and interrupts without replay',async()=>{
     const journal=new MySqlLoopStore(pool);const key='loop-test:'+randomUUID();

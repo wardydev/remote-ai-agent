@@ -109,3 +109,7 @@ Lihat [checklist Phase 0](docs/phase-0.md) untuk status dan gate sebelum melanju
 Referensi implementasi: [ws authentication/upgrade](https://github.com/websockets/ws/blob/master/README.md#client-authentication), [grammY long polling](https://grammy.dev/guide/deployment-types), [mysql2 promise connection](https://sidorares.github.io/node-mysql2/docs/examples/connections/create-connection), [ngrok WebSocket](https://ngrok.com/docs/gateway/endpoints/http).
 
 Percakapan Kids memakai [agent loop LLM](docs/agent-loop.md) dengan tool status/log, pencarian source publik, investigasi Codex, progres, dan jawaban ringkas. Aktivasi terbaru memerlukan migration 7 serta pembaruan Controller dan Agent sekali.
+
+### Telegram Mini App
+
+Chat Codex native, terminal RDP, approval, preview gambar, dan review Commit/Push: [setup dan pengujian](docs/mini-app.md). Controller tetap memakai long polling yang sekarang.

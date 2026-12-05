@@ -69,6 +69,7 @@ try {
       app.log.info('Telegram polling active');
       try { await bot.api.setMyCommands(telegramCommands, { scope: { type: 'all_private_chats' } }); }
       catch { app.log.warn('Telegram command menu could not be updated; commands remain available'); }
+      if(config.MINI_APP_ENABLED==='true'&&config.MINI_APP_URL)try{await bot.api.setChatMenuButton({chat_id:Number(config.TELEGRAM_OWNER_ID),menu_button:{type:'web_app',text:'Open Kids',web_app:{url:config.MINI_APP_URL}}});}catch{app.log.warn('Mini App menu could not be updated');}
     } })
       .catch(async () => {
         app.log.error('Telegram polling stopped; verify connectivity and credentials');

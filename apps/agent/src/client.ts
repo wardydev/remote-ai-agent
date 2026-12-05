@@ -1,3 +1,4 @@
+import { MiniRuntime } from './mini-runtime.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { controllerEventSchema, HEARTBEAT_MS, MAX_PAYLOAD_BYTES, OFFLINE_MS, usageResultSchema, type UsageResult, type SystemMetrics } from '@remote/protocol';
@@ -20,13 +21,16 @@ export function startAgent(config: AgentConfig, options: {
   readUsage?: (signal: AbortSignal) => Promise<UsageResult>;
 } = {}) {
   const logger = pino({ level: config.LOG_LEVEL });
+  let mini: MiniRuntime | undefined;
   let activeUsage:AbortController|undefined;const usageChildren=new Set<ChildProcessWithoutNullStreams>();
-  async function quiesceUsage():Promise<boolean>{activeUsage?.abort();const deadline=Date.now()+2500;while((activeUsage||usageChildren.size)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));return !activeUsage&&!usageChildren.size;}
+  async function quiesceUsage():Promise<boolean>{if(mini?.busy())return false;activeUsage?.abort();const deadline=Date.now()+2500;while((activeUsage||usageChildren.size)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));return !activeUsage&&!usageChildren.size;}
   const oneShotEnabled=config.ONE_SHOT_ENABLED==='true'||(config.ONE_SHOT_ENABLED==='auto'&&config.CODEX_AUTH_ENABLED==='true'&&config.SCRIPT_CONTROL_ENABLED==='true');
   const codingEnabled = config.CODING_ENABLED==='true'||(config.CODING_ENABLED==='auto'&&config.CODEX_AUTH_ENABLED==='true'&&config.SCRIPT_CONTROL_ENABLED==='true');
   const testingEnabled = config.SERVICE_TESTING_ENABLED==='true'||(config.SERVICE_TESTING_ENABLED==='auto'&&config.SCRIPT_CONTROL_ENABLED==='true');
   const tasks = config.SCRIPT_CONTROL_ENABLED === 'true'
     ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE,{enabled:config.CODEX_AUTH_ENABLED==='true',quiesceUsage,codingEnabled:codingEnabled,testingEnabled:testingEnabled,oneShotEnabled}) : undefined;
+  if(tasks&&config.REMOTE_CODEX_ENABLED==='true')mini=new MiniRuntime(tasks.registry,tasks.ledger,path.resolve(config.AGENT_DATA_DIR!),config.CODEX_EXECUTABLE,config.REMOTE_TERMINAL_ENABLED==='true',()=>!tasks.auth?.blocksAnalysis());
+  if(tasks)tasks.remoteBusy=()=>mini?.busy()??false;
   let stopped = false;
   let failures = 0;
   let socket: WebSocket | undefined;
@@ -60,6 +64,7 @@ export function startAgent(config: AgentConfig, options: {
         const challenge=tasks.auth.challenge();if(challenge)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'codex.auth.challenge',payload:challenge}));
       }
     };
+    const miniTimer=setInterval(()=>{if(!registered||!mini||ws.readyState!==WebSocket.OPEN)return;try{for(const payload of mini.packets()){if(ws.bufferedAmount>MAX_PAYLOAD_BYTES*8)break;ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'mini.packet',payload}));}}catch{logger.warn('Mini App journal unavailable');}},250);
     const taskTimer = setInterval(() => { try {
       if (tasks && !tasks.healthy()) throw new Error('Task runtime stopped');
       flushTasks(); tasks?.maintain();
@@ -76,7 +81,7 @@ export function startAgent(config: AgentConfig, options: {
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(mini?['mini.remote']:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));
@@ -92,6 +97,8 @@ export function startAgent(config: AgentConfig, options: {
         ws.close(1008, 'Invalid controller event'); return;
       }
       const event = parsed.data;
+      if(event.type==='mini.command'){if(registered&&mini)void mini.execute(event.payload).catch(()=>logger.warn('Mini App command interrupted; no automatic replay'));return;}
+      if(event.type==='mini.ack'){if(registered)mini?.ack(event.payload.sessionId,event.payload.sequence);return;}
       if(event.type==='inspection.request'){if(!registered||!tasks)return;void tasks.inspect(event.payload).then(payload=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'inspection.result',payload}));}).catch(()=>logger.warn('Inspection unavailable'));return;}
       if(event.type==='credential.request'){
         if(!registered||!tasks||!testingEnabled)return;
@@ -189,7 +196,7 @@ export function startAgent(config: AgentConfig, options: {
       clearTimeout(registrationTimer);
       clearInterval(heartbeatTimer);
       clearInterval(watchdog);
-      clearInterval(taskTimer);
+      clearInterval(taskTimer);clearInterval(miniTimer);
       if (stopped) return;
       const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(failures++, 5)) + Math.floor(Math.random() * 1_000);
       logger.warn({ code, delayMs }, 'Disconnected; reconnect scheduled');
@@ -204,7 +211,7 @@ export function startAgent(config: AgentConfig, options: {
       clearInterval(heartbeatTimer);
       clearInterval(watchdog);
       socket?.terminate();
-      tasks?.stop();
+      if(mini)void mini.close().finally(()=>tasks?.stop());else tasks?.stop();
       activeUsage?.abort();
     },
   };

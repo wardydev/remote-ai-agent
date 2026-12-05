@@ -19,3 +19,6 @@ config/projects.local.json.*
 
 # Private Controller diagnostic TXT files
 logs/agent-loop/
+
+# Local Mini App menu backup
+.mini-menu-backup.json

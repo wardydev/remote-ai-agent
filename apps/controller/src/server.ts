@@ -1,3 +1,6 @@
+import { installMiniApp } from './mini-app.js';
+import { MySqlMiniStore,type MiniStore } from './mini-store.js';
+import { MySqlTaskStore } from './task-store.js';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { agentEventSchema, MAX_PAYLOAD_BYTES, OFFLINE_MS } from '@remote/protocol';
 import Fastify from 'fastify';
@@ -19,7 +22,7 @@ export function validAgentCredentials(expectedId: string, expectedToken: string,
   return timingSafeEqual(hash(authorization.slice(7)), hash(expectedToken));
 }
 
-export function createController(config: ControllerConfig, taskStore?: TaskStore) {
+export function createController(config: ControllerConfig, taskStore?: TaskStore, miniStore?: MiniStore) {
   const app = Fastify({ logger: {
     level: config.LOG_LEVEL,
     redact: ['req.headers.authorization', 'req.headers.cookie','req.body.cookie', 'token', 'password'],
@@ -41,6 +44,9 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   const codexAuth=config.CODEX_AUTH_ENABLED==='true'&&taskStore?.auth?new CodexAuthService(taskStore.auth,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID!,send,usage):undefined;
   if(tasks&&codexAuth)tasks.authGuard=async()=>{const state=await codexAuth.store.state(config.AGENT_ID);return !state.activeOperationId&&state.state?.status==='signed_in';};
   if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage,codexAuth,credentials });
+  const miniData=miniStore??(config.MINI_APP_ENABLED==='true'&&taskStore instanceof MySqlTaskStore?new MySqlMiniStore(taskStore.pool,config.TELEGRAM_OWNER_ID!,config.AGENT_ID,config.MINI_APP_DATA_KEY!):undefined);
+  if(config.MINI_APP_ENABLED==='true'&&(!miniData||!taskStore))throw new Error('Mini App persistence required');
+  const mini=config.MINI_APP_ENABLED==='true'&&miniData&&taskStore?installMiniApp(app,config,miniData,taskStore,registry,send):undefined;
   const taskTimer = setInterval(() => { void tasks?.tick().catch(() => app.log.error('Task queue operation failed; no task automatically replayed')); },1000);
   taskTimer.unref();
   const registryTimer = setInterval(() => { void registryManagement?.tick().catch(() => app.log.error('Registry queue operation failed')); },2000);
@@ -109,6 +115,11 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         }
         if (sockets.get(agentId) !== ws) { ws.close(1008, 'Connection superseded'); return; }
         lastSeen = Date.now();
+        if(event.type==='mini.packet'){
+          if(!mini||!registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('mini.remote')))return;
+          if(pendingEvents>=100){ws.close(1013,'Persistence backpressure');return;}pendingEvents++;
+          durableEvents=durableEvents.then(()=>mini.accept(event.payload)).catch(()=>app.log.error('Mini App packet not acknowledged; payload omitted')).finally(()=>{pendingEvents--;});return;
+        }
         if(event.type==='credential.result'){credentials?.result(event.payload);return;}
         if(event.type==='codex.auth.progress'||event.type==='codex.auth.snapshot'||event.type==='codex.auth.challenge'){
           if(!codexAuth||!registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('codex.auth')))return;

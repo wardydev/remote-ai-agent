@@ -1,0 +1,157 @@
+import { describe,it,expect,vi,afterEach } from 'vitest';
+import { createHash,createHmac,randomUUID } from 'node:crypto';
+import { mkdtemp,writeFile,rm,realpath,symlink } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createController } from '../apps/controller/src/server.js';
+import { verifyMiniInitData,MiniTokens } from '../apps/controller/src/mini-auth.js';
+import { MiniCipher,type MiniStore,type MiniSession } from '../apps/controller/src/mini-store.js';
+import { miniCommandSchema,type MiniCommand,type MiniPacket } from '../packages/protocol/src/index.js';
+import { MiniRuntime } from '../apps/agent/src/mini-runtime.js';
+import { prepareGit,git,gitSnapshot,safeGitFile } from '../apps/agent/src/mini-git.js';
+import type { ScriptRegistry } from '../apps/agent/src/script-registry.js';
+import type { NativeRpc } from '../apps/agent/src/mini-rpc.js';
+import { installMiniApp } from '../apps/controller/src/mini-app.js';
+import { controllerConfigSchema } from '../apps/controller/src/config.js';
+import { AgentRegistry } from '../apps/controller/src/agents.js';
+import type { TaskStore } from '../apps/controller/src/task-store.js';
+
+const cleanup:Array<()=>Promise<unknown>>=[];
+afterEach(async()=>{vi.useRealTimers();await Promise.all(cleanup.splice(0).map(fn=>fn()));});
+const bot='12345:test-token',owner='123';
+function signed(user=owner,date=Math.floor(Date.now()/1000)) {
+  const fields=new URLSearchParams({auth_date:String(date),query_id:'native-query',user:JSON.stringify({id:Number(user),first_name:'Dad'})});
+  const data=[...fields].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${k}=${v}`).join('\n');
+  fields.set('hash',createHmac('sha256',createHmac('sha256','WebAppData').update(bot).digest()).update(data).digest('hex'));return fields.toString();
+}
+async function directory(){const dir=await realpath(await mkdtemp(path.join(os.tmpdir(),'mini-test-')));cleanup.push(()=>rm(dir,{recursive:true,force:true}));return dir;}
+const base=()=>({id:randomUUID(),sessionId:randomUUID(),projectId:'demo',actorId:owner,expiresAt:Date.now()+120000});
+function events(packets:MiniPacket[]){const groups=new Map<string,MiniPacket[]>();for(const packet of packets)groups.set(packet.eventId,[...(groups.get(packet.eventId)??[]),packet]);return [...groups.values()].map(parts=>JSON.parse(Buffer.concat(parts.sort((a,b)=>a.part-b.part).map(p=>Buffer.from(p.body,'base64'))).toString()));}
+async function runtimeFixture(){
+  const dir=await directory(),records=new Map<string,any>();
+  const ledger={workflow:(id:string,value?:unknown)=>{if(value!==undefined)records.set(id,structuredClone(value));return structuredClone(records.get(id));}};
+  const registry={project:(id:string)=>id==='demo'?{path:dir}:undefined}as unknown as ScriptRegistry;
+  let notify:(method:string,params:any,id?:string|number)=>void=()=>{};
+  const call=vi.fn(async(method:string)=>method==='turn/start'?{turn:{id:'turn-1'}}:{thread:{id:'thread-1'}}),answer=vi.fn(),close=vi.fn(async()=>{});
+  const rpc:NativeRpc={start:vi.fn(async()=>{}),call,answer,close};
+  const factory=vi.fn((_cwd:string,fn:typeof notify)=>{notify=fn;return rpc;});
+  const runtime=new MiniRuntime(registry,ledger,dir,undefined,true,()=>true,factory);
+  cleanup.push(()=>runtime.close());
+  const open:MiniCommand={...base(),action:'open'};await runtime.execute(open);
+  const command=(action:MiniCommand['action'],fields:object={})=>({...base(),sessionId:open.sessionId,action,...fields}as MiniCommand);
+  return{runtime,command,call,answer,records,ledger,registry,dir,factory,notify:(method:string,params:any,id?:string|number)=>notify(method,params,id),open};
+}
+describe('Mini App authentication and storage',()=>{
+  it('validates Telegram signature, owner, expiry, future timestamps and duplicate fields',()=>{
+    expect(verifyMiniInitData(signed(),bot,owner)).toBe(true);
+    expect(verifyMiniInitData(signed('456'),bot,owner)).toBe(false);
+    expect(verifyMiniInitData(signed(),bot+'wrong',owner)).toBe(false);
+    expect(verifyMiniInitData(signed(owner,Math.floor(Date.now()/1000)-301),bot,owner)).toBe(false);
+    expect(verifyMiniInitData(signed(owner,Math.floor(Date.now()/1000)+100),bot,owner)).toBe(false);
+    expect(verifyMiniInitData(signed()+'&auth_date=1',bot,owner)).toBe(false);
+  });
+  it('expires/revokes browser tokens and never uses bot/agent tokens as browser credentials',()=>{
+    vi.useFakeTimers();const tokens=new MiniTokens(),token=tokens.issue();expect(tokens.valid(token)).toBe(true);expect(tokens.valid(bot)).toBe(false);tokens.revoke(token);expect(tokens.valid(token)).toBe(false);const next=tokens.issue();vi.advanceTimersByTime(3600001);expect(tokens.valid(next)).toBe(false);
+  });
+  it('encrypts at rest, detects corruption and refuses the wrong key',()=>{
+    const cipher=new MiniCipher('ab'.repeat(32)),sealed=cipher.seal({text:'private source and cookie'});expect(sealed).not.toContain('private');expect(cipher.open(sealed)).toEqual({text:'private source and cookie'});expect(()=>new MiniCipher('cd'.repeat(32)).open(sealed)).toThrow();const bytes=Buffer.from(sealed,'base64');bytes[15]=bytes[15]!^1;expect(()=>cipher.open(bytes.toString('base64'))).toThrow();
+  });
+  it('rejects arbitrary RPC fields, unknown actions and malformed terminal dimensions',()=>{
+    expect(miniCommandSchema.safeParse({...base(),action:'account/logout'}).success).toBe(false);
+    expect(miniCommandSchema.safeParse({...base(),action:'open',cwd:'C:/outside'}).success).toBe(false);
+    expect(miniCommandSchema.safeParse({...base(),action:'terminal.resize',cols:0,rows:5}).success).toBe(false);
+  });
+});
+describe('Mini App native session boundaries',()=>{
+  it('starts discussion read-only and never replays duplicate turns',async()=>{
+    const f=await runtimeFixture(),command=f.command('turn',{text:'Periksa file',mode:'discuss'});await f.runtime.execute(command);await f.runtime.execute(command);
+    expect(f.call.mock.calls.filter(([method])=>method==='turn/start')).toHaveLength(1);
+    expect((f.call.mock.calls.find(([method])=>method==='turn/start')as any)[1].sandboxPolicy.type).toBe('readOnly');
+    f.notify('item/commandExecution/requestApproval',{command:'write file'},1);expect(f.answer).toHaveBeenCalledWith(1,{decision:'decline'});
+  });
+  it('keeps native thread context, uses explicit coding permissions and single-use approvals',async()=>{
+    const f=await runtimeFixture();await f.runtime.execute(f.command('turn',{text:'Perbaiki minor',mode:'code'}));f.notify('item/commandExecution/requestApproval',{command:'node --test'},42);
+    const approval=events(f.runtime.packets()).find(e=>e.kind==='approval');expect(approval).toBeTruthy();
+    await f.runtime.execute(f.command('approval',{approvalId:approval.data.id,accept:true}));await f.runtime.execute(f.command('approval',{approvalId:approval.data.id,accept:true}));
+    expect(f.answer).toHaveBeenCalledTimes(1);expect(f.answer).toHaveBeenCalledWith(42,{decision:'accept'});
+    f.notify('turn/completed',{turn:{id:'turn-1',status:'completed'}});await f.runtime.execute(f.command('turn',{text:'Lanjut periksa',mode:'discuss'}));
+    expect(f.call.mock.calls.filter(([method])=>method==='thread/start')).toHaveLength(1);
+  });
+  it('blocks Codex work while a manual terminal owns the workspace',async()=>{
+    const f=await runtimeFixture();await f.runtime.execute(f.command('terminal.open'));await f.runtime.execute(f.command('turn',{text:'Edit',mode:'code'}));expect(f.call.mock.calls.some(([method])=>method==='turn/start')).toBe(false);
+    expect(events(f.runtime.packets()).some(e=>e.data.code==='CLOSE_TERMINAL_OR_WAIT_FOR_TURN')).toBe(true);
+    await f.runtime.execute(f.command('terminal.input',{data:'echo native\r'}));expect(f.call.mock.calls.some(([method])=>method==='process/writeStdin')).toBe(true);
+  });
+  it('never lets another actor/workspace inject commands into an existing session',async()=>{
+    const f=await runtimeFixture();await f.runtime.execute({...f.command('terminal.open'),actorId:'999'});await f.runtime.execute({...f.command('terminal.open'),projectId:'other'});expect(f.call.mock.calls.some(([method])=>method==='process/spawn')).toBe(false);
+  });
+  it('chunks UTF-8 output, retains an outbox until ack, and marks restart interruption without turn replay',async()=>{
+    const f=await runtimeFixture();f.notify('item/agentMessage/delta',{itemId:'x',delta:'Halo Dad 🌿 '.repeat(2000)});
+    const packets=f.runtime.packets();expect(packets.every(p=>Buffer.byteLength(JSON.stringify(p))<16000)).toBe(true);expect(events(packets).some(e=>e.data.params?.delta?.includes('🌿'))).toBe(true);
+    const restored=new MiniRuntime(f.registry,f.ledger,f.dir,undefined,true,()=>true,f.factory);cleanup.push(()=>restored.close());expect(events(restored.packets()).some(e=>e.data.reason==='AGENT_RESTART_NO_REPLAY')).toBe(true);
+    expect(f.call.mock.calls.some(([method])=>method==='turn/start')).toBe(false);
+    const last=restored.packets().at(-1)!.sequence;restored.ack(f.open.sessionId,last);expect(restored.packets()).toHaveLength(0);
+  });
+  it('does not expose raw reasoning or auth notifications',async()=>{
+    const f=await runtimeFixture();f.notify('item/reasoning/textDelta',{delta:'RAW_REASONING'});f.notify('account/updated',{apiKey:'PRIVATE_AUTH'});f.notify('item/completed',{item:{id:'r',type:'reasoning',content:['RAW_REASONING'],summary:['Allowed summary']}});
+    const output=JSON.stringify(events(f.runtime.packets()));expect(output).not.toContain('RAW_REASONING');expect(output).not.toContain('PRIVATE_AUTH');expect(output).toContain('Allowed summary');
+  });
+  it('expires approvals with a decline instead of leaving Codex waiting forever',async()=>{
+    const f=await runtimeFixture();await f.runtime.execute(f.command('turn',{text:'Check',mode:'code'}));f.notify('item/fileChange/requestApproval',{},24);vi.useFakeTimers();vi.advanceTimersByTime(300001);f.runtime.packets();expect(f.answer).toHaveBeenCalledWith(24,{decision:'decline'});
+  });
+  it('uses Codex to prepare a proposal, then verifies a real local commit and push separately',async()=>{
+    const f=await runtimeFixture(),remote=await directory();await git(remote,['init','--bare']);await git(f.dir,['init']);await git(f.dir,['config','user.email','test@example.test']);await git(f.dir,['config','user.name','Test']);
+    await writeFile(path.join(f.dir,'app.js'),'initial\n');await git(f.dir,['add','app.js']);await git(f.dir,['commit','-m','initial']);await git(f.dir,['remote','add','origin',remote]);const branch=await git(f.dir,['symbolic-ref','--short','HEAD']);await git(f.dir,['push','-u','origin',branch]);
+    await writeFile(path.join(f.dir,'app.js'),'minor correction\n');await f.runtime.execute(f.command('git.prepare'));
+    expect((f.call.mock.calls.find(([method])=>method==='turn/start')as any)[1].sandboxPolicy.type).toBe('readOnly');
+    f.notify('item/completed',{item:{id:'proposal',type:'agentMessage',text:JSON.stringify({files:['app.js'],message:'fix: minor'})}});f.notify('turn/completed',{turn:{id:'turn-1',status:'completed'}});
+    await vi.waitFor(()=>expect(events(f.runtime.packets()).some(e=>e.kind==='git.review')).toBe(true));
+    let review=events(f.runtime.packets()).filter(e=>e.kind==='git.review').at(-1)!.data;
+    // The proposed commit itself has not run before explicit review approval.
+    expect(await git(f.dir,['log','-1','--format=%s'])).toBe('initial');
+    await f.runtime.execute(f.command('git.execute',{reviewId:review.id}));
+    await git(f.dir,['add','app.js']);await git(f.dir,['commit','-m','fix: minor']);f.notify('turn/completed',{turn:{id:'turn-1',status:'completed'}});
+    await vi.waitFor(()=>expect(events(f.runtime.packets()).some(e=>e.kind==='git.receipt'&&e.data.operation==='commit'&&e.data.verified)).toBe(true));
+    await f.runtime.execute(f.command('git.review',{operation:'push',files:[],message:''}));review=events(f.runtime.packets()).filter(e=>e.kind==='git.review').at(-1)!.data;
+    expect(review.remoteUrl).toBe(remote);await f.runtime.execute(f.command('git.execute',{reviewId:review.id}));await git(f.dir,['push','origin',branch]);f.notify('turn/completed',{turn:{id:'turn-1',status:'completed'}});
+    await vi.waitFor(()=>expect(events(f.runtime.packets()).some(e=>e.kind==='git.receipt'&&e.data.operation==='push'&&e.data.verified)).toBe(true));
+  });
+  it('denies concurrent turns across two sessions for the same workspace',async()=>{
+    const f=await runtimeFixture(),other={...base(),action:'open' as const};await f.runtime.execute(other);await f.runtime.execute(f.command('turn',{text:'Inspect',mode:'discuss'}));
+    await f.runtime.execute({...base(),sessionId:other.sessionId,action:'turn',text:'Edit',mode:'code'});expect(f.call.mock.calls.filter(([method])=>method==='turn/start')).toHaveLength(1);expect(events(f.runtime.packets()).some(e=>e.data.code==='WORKSPACE_IN_USE')).toBe(true);
+  });
+});
+describe('Git reviews use real repository state',()=>{
+  it('requires explicit files/message, detects edits after review and rejects staged unrelated files',async()=>{
+    const dir=await directory();await git(dir,['init']);await git(dir,['config','user.email','test@example.test']);await git(dir,['config','user.name','Test']);await writeFile(path.join(dir,'app.js'),'initial\n');await git(dir,['add','app.js']);await git(dir,['commit','-m','initial']);await writeFile(path.join(dir,'app.js'),'changed\n');
+    const review=await prepareGit(dir,'commit',['app.js'],'fix: minor');expect(review.diff).toContain('+changed');expect(review.snapshot).toBe(await gitSnapshot(dir));await writeFile(path.join(dir,'app.js'),'changed again\n');expect(review.snapshot).not.toBe(await gitSnapshot(dir));
+    await git(dir,['add','app.js']);await expect(prepareGit(dir,'commit',['app.js'],'fix')).rejects.toThrow('INDEX_ALREADY_STAGED');
+  });
+  it('rejects private files, path traversal and symlinks in reviewed files',async()=>{
+    expect(safeGitFile('../.env')).toBe(false);expect(safeGitFile('.env.production')).toBe(false);expect(safeGitFile('cookies.json')).toBe(false);expect(safeGitFile('app/service.js')).toBe(true);
+    const dir=await directory();await git(dir,['init']);await git(dir,['config','user.email','test@example.test']);await git(dir,['config','user.name','Test']);await writeFile(path.join(dir,'a'),'a');await git(dir,['add','a']);await git(dir,['commit','-m','initial']);await symlink(path.join(dir,'a'),path.join(dir,'link'));await expect(prepareGit(dir,'commit',['link'],'fix')).rejects.toThrow('UNSUPPORTED_GIT_FILE');
+  });
+});
+
+class MemoryMiniStore implements MiniStore {
+  rows=new Map<string,MiniSession>();commands=new Map<string,{fingerprint:string;status:string}>();
+  async sessions(){return[...this.rows.values()];}async session(id:string){return this.rows.get(id);}async create(id:string,projectId:string){this.rows.set(id,{id,projectId,createdAt:Date.now(),updatedAt:Date.now(),cursor:0});}
+  async command(command:MiniCommand){const fingerprint=JSON.stringify(command),old=this.commands.get(command.id);if(old&&old.fingerprint!==fingerprint)throw new Error('COMMAND_ID_CONFLICT');if(!old)this.commands.set(command.id,{fingerprint,status:'dispatching'});return{fresh:!old,status:old?.status??'dispatching'};}
+  async commandStatus(id:string,status:string){this.commands.get(id)!.status=status;}
+  async packet(){return 0;}async packets(){return[];}async event(){return[];}
+}
+describe('Mini App HTTP bridge',()=>{
+  async function fixture(){const store=new MemoryMiniStore(),registry=new AgentRegistry(),send=vi.fn(()=>true);registry.observe('rdp-01',{hostname:'test',platform:'win32',release:'test',uptimeSeconds:0,totalMemoryBytes:1,freeMemoryBytes:1});registry.setCapabilities('rdp-01',['mini.remote']);
+    const config=controllerConfigSchema.parse({AGENT_ID:'rdp-01',AGENT_TOKEN:'a'.repeat(48),TELEGRAM_OWNER_ID:owner,MINI_APP_URL:'https://mini.example.test/mini-app',TELEGRAM_BOT_TOKEN:bot});
+    const {app}=createController(config);
+    installMiniApp(app,config,store,{scripts:async()=>({projects:[{id:'demo',name:'Demo'}]})}as unknown as TaskStore,registry,send);cleanup.push(()=>app.close());
+    const headers={origin:'https://mini.example.test'},auth=await app.inject({method:'POST',url:'/mini-api/auth',headers,payload:{initData:signed()}});return{app,store,send,headers:{...headers,authorization:'Bearer '+auth.json().token}};
+  }
+  it('protects reads, rejects unauthorized origins and scopes state to the owner',async()=>{
+    const f=await fixture();expect((await f.app.inject('/mini-api/state')).statusCode).toBe(401);expect((await f.app.inject({url:'/mini-api/state',headers:{...f.headers,origin:'https://evil.test'}})).statusCode).toBe(403);const response=await f.app.inject({url:'/mini-api/state',headers:f.headers});expect(response.statusCode).toBe(200);expect(response.json().online).toBe(true);expect(JSON.stringify(response.json())).not.toContain(bot);
+  });
+  it('dispatches once for an identical command and rejects workspace replacement/actor spoofing',async()=>{
+    const f=await fixture(),{actorId,...payload}={...base(),action:'open'};const request={method:'POST' as const,url:'/mini-api/command',headers:f.headers,payload};expect((await f.app.inject(request)).statusCode).toBe(200);expect((await f.app.inject(request)).json().replayed).toBe(false);expect(f.send).toHaveBeenCalledTimes(1);
+    expect((await f.app.inject({...request,payload:{...payload,id:randomUUID(),projectId:'other'}})).statusCode).toBe(409);expect((await f.app.inject({...request,payload:{...payload,actorId:'999'}})).statusCode).toBe(400);
+  });
+});

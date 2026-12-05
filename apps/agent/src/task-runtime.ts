@@ -17,6 +17,7 @@ import { CodexAuthCoordinator } from './codex-auth.js';
 
 export class AgentTaskRuntime {
   private readonly knownSecrets:string[];
+  remoteBusy?:()=>boolean;
   readonly registry: ScriptRegistry;
   readonly ledger: ExecutionLedger;
   readonly auth?:CodexAuthCoordinator;
@@ -54,7 +55,7 @@ export class AgentTaskRuntime {
   async inspect(request:InspectionRequest):Promise<InspectionResult>{if(this.stopped||!await this.privacyReady)return{id:request.id,projectId:request.projectId,ok:false,code:'DENIED',text:'Storage/redaksi belum siap.'};return inspectProject(this.registry,request,this.knownSecrets);}
   execute(task: ScriptTask): void {
     if (this.stopped) return;
-    if(['analyze','plan','code','script-plan'].includes(task.payload.action)&&this.auth?.blocksAnalysis()){
+    if(['analyze','plan','code','script-plan'].includes(task.payload.action)&&(this.auth?.blocksAnalysis()||this.remoteBusy?.())){
       if(this.ledger.get(task.id))this.ledger.replay(task.id);else this.ledger.reject(task,{code:'BUSY',text:'Codex sedang login/belum terverifikasi. Periksa modul Akun Codex; API dan PHP tetap tersedia.'});return;
     }
     const work = (async()=>{if(['analyze','plan','code','logs','script-plan','script-run'].includes(task.payload.action)&&!await this.privacyReady){this.ledger.reject(task,{code:'POLICY_DENIED',text:'Vault/redaksi credential belum siap. Periksa storage privat Agent sebelum membaca log atau menjalankan investigasi.'});return;}await this.supervisor.execute(task);})().catch(() => { /* ledger is fail-closed */ }).finally(() => {
@@ -68,7 +69,7 @@ export class AgentTaskRuntime {
     if (this.stopped) return { id: change.id,status: 'rejected',code: 'DISABLED',configRevision: this.registry.snapshot.configRevision };
     const previous = this.ledger.registryResult(change.id); if (previous) return previous;
     const result = this.registry.lastChangeId() === change.id ? { id: change.id,status: 'applied' as const,code: 'APPLIED' as const,configRevision: this.registry.snapshot.configRevision }
-      : this.active.size || this.ledger.unsettled() ? { id: change.id,status: 'rejected' as const,code: 'BUSY' as const,configRevision: this.registry.snapshot.configRevision }
+      : this.active.size || this.remoteBusy?.() || this.ledger.unsettled() ? { id: change.id,status: 'rejected' as const,code: 'BUSY' as const,configRevision: this.registry.snapshot.configRevision }
       : this.registry.apply(change,key => !this.ledger.process(key) || this.ledger.process(key)?.status === 'stopped');
     this.ledger.registryResult(change.id,result); return result;
   }
