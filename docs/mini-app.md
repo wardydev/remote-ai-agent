@@ -169,3 +169,17 @@ ENV_FILE="$PWD/.env.mini-local" node --import tsx apps/controller/src/index.ts
 Tunnel yang sudah hidup tetap digunakan. Agent RDP diarahkan ke `wss://URL-NGROK/agent`, sementara menu owner menunjuk `https://URL-NGROK/mini-app`. Setelah update source Agent, jalankan install/build dan restart; tutup lalu buka ulang Mini App karena restart Controller mengganti token browser. Jangan menjalankan Controller lokal kedua pada port yang sama.
 
 Controller harus diperbarui sebelum Agent yang mengiklankan capability baru. Jika kembali ke VPS yang belum diperbarui, nonaktifkan dulu `REMOTE_CODEX_ENABLED` dan `REMOTE_TERMINAL_ENABLED` di Agent supaya handshake compatible; untuk memakai Mini App di VPS, perbarui backend VPS terlebih dahulu.
+
+## Perbaikan flow control terminal
+
+History 128 KiB menjadi sekitar 180 KiB setelah base64/envelope. Pengiriman seluruh history dalam satu loop sempat melewati guard TLS 128 KiB dan menutup input meskipun Dad belum mengetik. Writer sekarang menunggu callback penulisan socket, berhenti sementara jika transport penuh, lalu melanjutkan saat buffer turun. ACK input mendapat prioritas atas history.
+
+Browser baru menegosiasikan flow control melalui frame autentikasi. Controller membatasi output yang belum diproses layar ke 32 KiB dan melanjutkan setelah callback penulisan xterm mengirim `output.ack`. Browser lama tetap dapat tersambung tanpa output ACK. Semua antrean dibatasi; tidak ada penyimpanan database per karakter.
+
+Input normal dikirim pada giliran event loop berikutnya, tanpa polling 700 ms. Maksimum input belum terkonfirmasi 16 KiB/32 paket, dengan buffer paste sementara 64 KiB. Kondisi buffer sementara penuh akan ditunggu, bukan langsung dianggap error. ACK yang tidak datang selama 15 detik menghasilkan diagnostik khusus dan input tidak dikirim ulang. Ukuran terminal yang sama tidak dikirim berulang.
+
+Diagnostik Controller/Agent mencatat stage, kode, queued bytes, buffered bytes, dan session ID; tidak mencatat ketikan, source, cookies, atau isi output. `TERMINAL_AGENT_*` menunjukkan sisi pengiriman RDP, `TERMINAL_RENDER_ACK_TIMEOUT` menunjukkan layar belum mengakui output, dan `TERMINAL_INPUT_ACK_TIMEOUT` menunjukkan ketikan belum dikonfirmasi. PTY tidak otomatis dimatikan saat koneksi tampilan berhenti.
+
+Setelah perbaikan ini update/build/restart Controller dan Agent sekali, lalu tutup dan buka Mini App kembali. Tidak ada migrasi database atau credential baru. Uji dengan history penuh, mengetik/paste, resize, disconnect/reconnect, lalu periksa alur Diskusi → Coding → approval → diff/verifikasi. Latensi jaringan HP–ngrok–RDP tetap terpisah dari hasil benchmark TLS lokal.
+
+Saat reattach terminal yang sudah hidup, layar masuk fase replay singkat dan baru menerima input setelah history selesai diproses. Balasan otomatis VT/posisi kursor dari history lama tidak diteruskan sebagai ketikan baru ke PowerShell. Startup shell baru tetap menangani query terminal yang memang masih aktif.

@@ -63,6 +63,14 @@ describe('Mini App authentication and storage',()=>{
   });
 });
 describe('Mini App native session boundaries',()=>{
+  it('keeps discussion available during terminal activity and allows approved coding after the terminal is ended',async()=>{
+    const f=await runtimeFixture(),binding={sessionId:f.open.sessionId,connectionId:randomUUID(),projectId:'demo',actorId:owner,expiresAt:Date.now()+30000};
+    await f.runtime.terminal({...binding,action:'attach'});await f.runtime.execute(f.command('turn',{text:'Jelaskan file tanpa perubahan',mode:'discuss'}));
+    expect((f.call.mock.calls.filter(([method])=>method==='turn/start').at(-1)as any)[1].sandboxPolicy.type).toBe('readOnly');
+    f.notify('turn/completed',{turn:{id:'turn-1',status:'completed'}});await f.runtime.execute(f.command('turn',{text:'Edit ketika terminal aktif',mode:'code'}));expect(f.call.mock.calls.filter(([method])=>method==='turn/start')).toHaveLength(1);
+    await f.runtime.terminal({...binding,action:'close'});await f.runtime.execute(f.command('turn',{text:'Perbaiki minor setelah terminal ditutup',mode:'code'}));expect((f.call.mock.calls.filter(([method])=>method==='turn/start').at(-1)as any)[1].sandboxPolicy.type).toBe('workspaceWrite');
+    f.notify('item/commandExecution/requestApproval',{command:'node --check app.js'},77);const approval=events(f.runtime.packets()).find(e=>e.kind==='approval');await f.runtime.execute(f.command('approval',{approvalId:approval.data.id,accept:true}));expect(f.answer).toHaveBeenCalledWith(77,{decision:'accept'});
+  });
   it('streams ordered terminal input/output without task or keystroke journals, reattaches without spawning twice',async()=>{
     const f=await runtimeFixture(),frames:TerminalFrame[]=[];f.runtime.terminalSink=frame=>frames.push(frame);
     const binding={sessionId:f.open.sessionId,connectionId:randomUUID(),projectId:'demo',actorId:owner,expiresAt:Date.now()+30000};

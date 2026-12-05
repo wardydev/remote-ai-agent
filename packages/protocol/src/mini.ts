@@ -35,7 +35,7 @@ export const terminalRequestSchema=z.discriminatedUnion('action',[
 export type TerminalRequest=z.infer<typeof terminalRequestSchema>;
 const frameBase={connectionId:z.string().uuid(),sessionId:z.string().uuid()};
 export const terminalFrameSchema=z.discriminatedUnion('type',[
-  z.object({...frameBase,type:z.literal('state'),status:z.enum(['ready','closed','replaced','interrupted']),cwd:z.string().max(1024).optional(),reset:z.boolean().optional()}).strict(),
+  z.object({...frameBase,type:z.literal('state'),status:z.enum(['ready','replaying','closed','replaced','interrupted']),cwd:z.string().max(1024).optional(),reset:z.boolean().optional()}).strict(),
   z.object({...frameBase,type:z.literal('output'),data:z.string().max(5600).regex(/^[A-Za-z0-9+/]*={0,2}$/)}).strict(),
   z.object({...frameBase,type:z.literal('ack'),sequence:z.number().int().positive()}).strict(),
   z.object({...frameBase,type:z.literal('error'),code:z.string().regex(/^[A-Z0-9_]{1,80}$/)}).strict(),

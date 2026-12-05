@@ -1,7 +1,7 @@
 import{test,expect,type Page}from'@playwright/test';
 import{randomUUID}from'node:crypto';
-async function setup(page:Page){
- const sessions=new Map<string,any>(),packets=new Map<string,any[]>(),commands:any[]=[],streams:any[]=[];
+async function setup(page:Page,{history=false}={}){
+ const sessions=new Map<string,any>(),packets=new Map<string,any[]>(),commands:any[]=[],streams:any[]=[],approvals=new Map<string,string>();
  const initial={id:randomUUID(),projectId:'poc',createdAt:Date.now(),updatedAt:Date.now()};sessions.set(initial.id,initial);
  const projects=[{id:'poc',name:'Dummy worker only'},{id:'bot-check',name:'Bot check service API'}];
  await page.addInitScript(()=>{(window as any).Telegram={WebApp:{initData:'synthetic-owner-session',ready(){},expand(){},setHeaderColor(){},setBackgroundColor(){},onEvent(){},requestFullscreen(){this.isFullscreen=true;},isFullscreen:false}};});
@@ -10,27 +10,35 @@ async function setup(page:Page){
  await page.route('**/mini-api/**',async route=>{
   const url=new URL(route.request().url()),body=route.request().postDataJSON();
   if(url.pathname.endsWith('/auth'))return route.fulfill({json:{token:'fake-owner-token-for-ui-test'}});
-  if(url.pathname.endsWith('/state'))return route.fulfill({json:{online:true,projects,sessions:[...sessions.values()]}});
+  if(url.pathname.endsWith('/state'))return route.fulfill({json:{online:true,terminalFlowControl:true,projects,sessions:[...sessions.values()]}});
   if(url.pathname.endsWith('/command')){
    commands.push(body);if(body.action==='open'){
     sessions.set(body.sessionId,{id:body.sessionId,projectId:body.projectId,createdAt:Date.now(),updatedAt:Date.now()});
     event(body.sessionId,'state',{status:'ready',cwd:body.projectId==='bot-check'?'C:\\work\\bot-check-service-api':'C:\\work\\dummy-worker'});event(body.sessionId,'command',{id:body.id,status:'accepted',action:'open'});
    }
+   if(body.action==='turn'){
+    event(body.sessionId,'user',{text:body.text,mode:body.mode});event(body.sessionId,'native',{method:'turn/started',params:{turn:{id:'test-turn'}}});
+    if(body.mode==='code'){const id=randomUUID();approvals.set(id,body.sessionId);event(body.sessionId,'approval',{id,method:'item/commandExecution/requestApproval',details:{command:'node --check app.js'},expiresAt:Date.now()+60000});}
+    else{event(body.sessionId,'native',{method:'item/completed',params:{item:{id:'answer',type:'agentMessage',text:'Struktur project diperiksa tanpa mengubah file.'}}});event(body.sessionId,'native',{method:'turn/completed',params:{turn:{id:'test-turn',status:'completed'}}});}
+   }
+   if(body.action==='approval'&&body.accept&&approvals.get(body.approvalId)===body.sessionId){approvals.delete(body.approvalId);event(body.sessionId,'approval.resolved',{id:body.approvalId,accept:true});event(body.sessionId,'native',{method:'turn/diff/updated',params:{turnId:'test-turn',diff:'- return 1;\n+ return 2;'}});event(body.sessionId,'native',{method:'item/completed',params:{item:{id:'code-answer',type:'agentMessage',text:'Perubahan minor dan pemeriksaan syntax selesai.'}}});event(body.sessionId,'native',{method:'turn/completed',params:{turn:{id:'test-turn',status:'completed'}}});}
    return route.fulfill({json:{id:body.id,status:'dispatched'}});
   }
   if(url.pathname.includes('/events/')){const id=url.pathname.split('/').at(-1)!;return route.fulfill({json:{packets:(packets.get(id)||[]).filter(p=>p.sequence>Number(url.searchParams.get('after')||0)),online:true}});}
   return route.fulfill({json:{ok:true}});
  });
  await page.routeWebSocket('**/mini-api/terminal',ws=>{
-  const stream={messages:[]as any[],sessionId:'',closed:false};streams.push(stream);
+  const stream={messages:[]as any[],sessionId:'',closed:false,outputSequence:0,flowControl:false};streams.push(stream);
+  const output=(text:string)=>ws.send(JSON.stringify({type:'output',sessionId:stream.sessionId,...(stream.flowControl?{sequence:++stream.outputSequence}:{}),data:Buffer.from(text).toString('base64')}));
   ws.onMessage(message=>{
    const value=JSON.parse(message.toString());stream.messages.push(value);
    if(value.type==='auth'){
-    stream.sessionId=value.sessionId;const project=sessions.get(value.sessionId).projectId;
-    ws.send(JSON.stringify({type:'state',sessionId:value.sessionId,status:'ready',reset:true,cwd:project==='bot-check'?'C:\\work\\bot-check-service-api':'C:\\work\\dummy-worker'}));
-    ws.send(JSON.stringify({type:'output',sessionId:value.sessionId,data:Buffer.from('PS C:\\work\\'+project+'> ').toString('base64')}));
+    stream.sessionId=value.sessionId;stream.flowControl=value.flowControl===true;const project=sessions.get(value.sessionId).projectId;
+    ws.send(JSON.stringify({type:'state',sessionId:value.sessionId,status:history?'replaying':'ready',reset:true,cwd:project==='bot-check'?'C:\\work\\bot-check-service-api':'C:\\work\\dummy-worker'}));
+    if(history){for(let i=0;i<32;i++)output(('HISTORY '+i+' '+'.'.repeat(4060)+'\u001b[6n\r\n').padEnd(4096,' '));ws.send(JSON.stringify({type:'state',status:'ready',readyAfter:stream.outputSequence,sessionId:stream.sessionId}));}
+    output('PS C:\\work\\'+project+'> ');
    }else if(value.type==='input'){
-    ws.send(JSON.stringify({type:'output',sessionId:stream.sessionId,data:Buffer.from(value.data).toString('base64')}));ws.send(JSON.stringify({type:'ack',sequence:value.sequence}));
+    output(value.data);ws.send(JSON.stringify({type:'ack',sequence:value.sequence}));
    }else if(value.type==='close')ws.send(JSON.stringify({type:'state',status:'closed',sessionId:stream.sessionId}));
   });ws.onClose(()=>{stream.closed=true;});
  });
@@ -69,4 +77,18 @@ test('project dropdown switches the active workspace and keeps drafts separated'
  if(await page.locator('#menu').isVisible())await page.locator('#menu').click();
  await page.locator('#project').selectOption('bot-check');await expect(page.locator('#workspace-title')).toHaveText('Bot check service API');await expect(page.locator('#prompt')).toHaveValue('Jangan kirim draft project kedua');
  expect(f.commands.every(c=>c.action==='open')).toBe(true);expect(f.errors).toEqual([]);
+});
+
+test('a full terminal history renders and acknowledges before live typing without stopping input',async({page})=>{
+ const f=await setup(page,{history:true});await page.locator('.project-card[data-project-id="bot-check"]').click();await page.locator('#tab-terminal').click();await expect(page.locator('#terminal-state')).toHaveText('Terhubung');
+ await expect.poll(()=>f.streams[0].messages.filter((m:any)=>m.type==='output.ack').at(-1)?.sequence).toBe(33);expect(f.streams[0].messages.filter((m:any)=>m.type==='input')).toHaveLength(0);
+ await page.locator('.xterm-helper-textarea').focus();await page.keyboard.type('echo Dad');await expect.poll(()=>f.streams[0].messages.filter((m:any)=>m.type==='input').map((m:any)=>m.data).join('')).toBe('echo Dad');
+ await expect(page.locator('#terminal-connection')).toBeHidden();expect(f.errors).toEqual([]);
+});
+test('discussion stays read-only and coding approval, diff and final answer remain usable',async({page})=>{
+ const f=await setup(page);await page.locator('.project-card[data-project-id="bot-check"]').click();await page.locator('#prompt').fill('Jelaskan struktur');await page.locator('#send').click();
+ await expect(page.locator('.message .body').last()).toHaveText('Struktur project diperiksa tanpa mengubah file.');expect(f.commands.find(c=>c.action==='turn').mode).toBe('discuss');
+ await page.locator('#mode').selectOption('code');await page.locator('#prompt').fill('Perbaiki minor dan periksa syntax');await page.locator('#send').click();await page.getByRole('button',{name:'Setujui sekali'}).click();
+ await expect(page.locator('.message .body').last()).toHaveText('Perubahan minor dan pemeriksaan syntax selesai.');await expect(page.getByText('Perubahan file',{exact:true})).toBeVisible();
+ expect(f.commands.filter(c=>c.action==='approval')).toHaveLength(1);expect(f.commands.filter(c=>c.action==='turn').at(-1).mode).toBe('code');expect(f.errors).toEqual([]);
 });

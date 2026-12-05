@@ -1,3 +1,4 @@
+export * from './stream-sender.js';
 import { miniCommandSchema,miniPacketSchema,miniAckSchema,terminalRequestSchema,terminalFrameSchema } from './mini.js';
 export * from './mini.js';
 import{inspectionRequestSchema,inspectionResultSchema}from'./inspection.js';

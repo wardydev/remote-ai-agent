@@ -31,6 +31,8 @@ export class MiniRuntime {
       if(session) { this.sessions.set(id,session); if(session.status!=='closed') { session.status='interrupted'; this.emit(session,'state',{status:'interrupted',reason:'AGENT_RESTART_NO_REPLAY'}); } }
     }
   }
+  dropTerminalViewer(connectionId:string):void{for(const [id,viewer]of this.viewers)if(viewer.request.connectionId===connectionId)this.viewers.delete(id);}
+  disconnectTerminals():void{this.viewers.clear();}
   busy():boolean { return this.live.size>0 || this.processing.size>0; }
   private save(session:Session):void { this.ledger.workflow(`mini:${session.id}`,session); }
   private emit(session:Session,kind:string,data:unknown):void {
@@ -64,21 +66,21 @@ export class MiniRuntime {
         if(previous&&previous.request.connectionId!==request.connectionId)this.terminalSink?.({connectionId:previous.request.connectionId,sessionId:session.id,type:'state',status:'replaced'});
         const live=this.live.get(session.id);if(!live)throw new Error('OPEN_SESSION_FIRST');
         if(live.uncertain)throw new Error('SESSION_RECOVERY_REQUIRED');
-        live.realtime=true;
+        const reattach=live.terminal;live.realtime=true;
         if(!live.terminal)await this.perform(session,{...request,id:randomUUID(),action:'terminal.open'}as MiniCommand);
         this.viewers.set(session.id,{request,sequence:0,expires:Date.now()+45000,queue:Promise.resolve(),bytes:0});live.realtime=true;
-        send({type:'state',status:'ready',cwd:session.cwd,reset:true});
-        const history=live.terminalHistory??Buffer.alloc(0);for(let offset=0;offset<history.length;offset+=4096)send({type:'output',data:history.subarray(offset,offset+4096).toString('base64')});return;
+        send({type:'state',status:reattach?'replaying':'ready',cwd:session.cwd,reset:true});
+        const history=live.terminalHistory??Buffer.alloc(0);for(let offset=0;offset<history.length;offset+=4096)send({type:'output',data:history.subarray(offset,offset+4096).toString('base64')});if(reattach)send({type:'state',status:'ready',cwd:session.cwd});return;
       }
+      if(request.action==='detach'){this.dropTerminalViewer(request.connectionId);return;}
       const viewer=this.viewers.get(session.id);
       if(!viewer||viewer.request.connectionId!==request.connectionId||viewer.expires<Date.now())throw new Error('TERMINAL_CHANNEL_EXPIRED');
       viewer.expires=Date.now()+45000;
-      if(request.action==='detach'){this.viewers.delete(session.id);return;}
       if(request.action==='keepalive')return;
       const live=this.live.get(session.id);if(!live?.terminal)throw new Error('TERMINAL_NOT_OPEN');
       if(request.action==='input'){
         if(request.sequence!==viewer.sequence+1||Buffer.byteLength(request.data)>4096)throw new Error('TERMINAL_SEQUENCE_MISMATCH');
-        viewer.sequence=request.sequence;viewer.bytes+=Buffer.byteLength(request.data);if(viewer.bytes>65536)throw new Error('TERMINAL_BACKPRESSURE');
+        viewer.sequence=request.sequence;viewer.bytes+=Buffer.byteLength(request.data);if(viewer.bytes>65536)throw new Error('TERMINAL_INPUT_QUEUE_FULL');
         viewer.queue=viewer.queue.then(async()=>{
           if(this.viewers.get(session.id)!==viewer||viewer.expires<Date.now())throw new Error('TERMINAL_CHANNEL_EXPIRED');
           await live.rpc.call('process/writeStdin',{processHandle:'terminal',deltaBase64:Buffer.from(request.data).toString('base64')});send({type:'ack',sequence:request.sequence});

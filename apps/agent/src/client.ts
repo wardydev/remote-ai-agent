@@ -1,7 +1,7 @@
 import { MiniRuntime } from './mini-runtime.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
-import { controllerEventSchema, HEARTBEAT_MS, MAX_PAYLOAD_BYTES, OFFLINE_MS, usageResultSchema, type UsageResult, type SystemMetrics } from '@remote/protocol';
+import { StreamSender, controllerEventSchema, HEARTBEAT_MS, MAX_PAYLOAD_BYTES, OFFLINE_MS, usageResultSchema, type UsageResult, type SystemMetrics } from '@remote/protocol';
 import pino from 'pino';
 import { WebSocket } from 'ws';
 import type { AgentConfig } from './config.js';
@@ -34,13 +34,19 @@ export function startAgent(config: AgentConfig, options: {
   let stopped = false;
   let failures = 0;
   let socket: WebSocket | undefined;
-  const terminalFaults=new Map<string,number>();
+  let terminalTransportReady=false;
+  const terminalSenders=new Map<string,StreamSender>(),terminalFaults=new Set<string>();
   if(mini)mini.terminalSink=payload=>{
-    if(socket?.readyState!==WebSocket.OPEN||terminalFaults.has(payload.connectionId))return;
-    for(const [id,at]of terminalFaults)if(Date.now()-at>60000)terminalFaults.delete(id);
-    const backpressure=socket.bufferedAmount>MAX_PAYLOAD_BYTES*8;
-    if(backpressure)terminalFaults.set(payload.connectionId,Date.now());
-    try{socket.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'mini.terminal.frame',payload:backpressure?{connectionId:payload.connectionId,sessionId:payload.sessionId,type:'error',code:'TERMINAL_BACKPRESSURE'}:payload}));}catch{/* Terminal reconnection must not replay input or disconnect script control. */}
+    if(!terminalTransportReady||socket?.readyState!==WebSocket.OPEN||terminalFaults.has(payload.connectionId))return;
+    let sender=terminalSenders.get(payload.connectionId);
+    if(!sender){
+      sender=new StreamSender(()=>socket,fault=>{
+        terminalFaults.add(payload.connectionId);mini?.dropTerminalViewer(payload.connectionId);
+        logger.warn({stage:'TERMINAL_AGENT_SEND',reason:fault.reason,queuedBytes:fault.queuedBytes,bufferedBytes:fault.bufferedBytes,sessionId:payload.sessionId},'Terminal channel paused too long; no input replayed');
+        try{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'mini.terminal.frame',payload:{connectionId:payload.connectionId,sessionId:payload.sessionId,type:'error',code:'TERMINAL_AGENT_'+fault.reason}}));}catch{/* Transport reconnection handles the closed socket. */}
+      });terminalSenders.set(payload.connectionId,sender);
+    }
+    sender.enqueue({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'mini.terminal.frame',payload},{urgent:payload.type==='ack'});
   };
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -52,7 +58,7 @@ export function startAgent(config: AgentConfig, options: {
       headers: { Authorization: `Bearer ${config.AGENT_TOKEN}`, 'X-Agent-Id': config.AGENT_ID },
       handshakeTimeout: 10_000, maxPayload: MAX_PAYLOAD_BYTES, perMessageDeflate: false,
     });
-    socket = ws;
+    socket = ws;terminalTransportReady=false;
     let registered = false;
     const usageRequests = new Set<string>();
     let lastPong = Date.now();
@@ -105,7 +111,7 @@ export function startAgent(config: AgentConfig, options: {
         ws.close(1008, 'Invalid controller event'); return;
       }
       const event = parsed.data;
-      if(event.type==='mini.terminal.request'){if(registered&&mini)void mini.terminal(event.payload).catch(()=>logger.warn('Realtime terminal request unavailable'));return;}
+      if(event.type==='mini.terminal.request'){if(['detach','close'].includes(event.payload.action)){terminalSenders.get(event.payload.connectionId)?.stop();terminalSenders.delete(event.payload.connectionId);terminalFaults.delete(event.payload.connectionId);}if(registered&&mini)void mini.terminal(event.payload).catch(()=>logger.warn('Realtime terminal request unavailable'));return;}
       if(event.type==='mini.command'){if(registered&&mini)void mini.execute(event.payload).catch(()=>logger.warn('Mini App command interrupted; no automatic replay'));return;}
       if(event.type==='mini.ack'){if(registered)mini?.ack(event.payload.sessionId,event.payload.sequence);return;}
       if(event.type==='inspection.request'){if(!registered||!tasks)return;void tasks.inspect(event.payload).then(payload=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'inspection.result',payload}));}).catch(()=>logger.warn('Inspection unavailable'));return;}
@@ -182,7 +188,7 @@ export function startAgent(config: AgentConfig, options: {
         return;
       }
       if (registered) { ws.close(1008, 'Already registered'); return; }
-      registered = true;
+      registered = true;terminalTransportReady=true;
       failures = 0;
       clearTimeout(registrationTimer);
       logger.info({ agentId: config.AGENT_ID }, 'Agent connected and registered');
@@ -201,6 +207,7 @@ export function startAgent(config: AgentConfig, options: {
     });
     ws.on('error', () => logger.warn('Controller connection error; details omitted'));
     ws.on('close', code => {
+      terminalTransportReady=false;mini?.disconnectTerminals();for(const sender of terminalSenders.values())sender.stop();terminalSenders.clear();terminalFaults.clear();
       activeUsage?.abort();
       clearTimeout(registrationTimer);
       clearInterval(heartbeatTimer);
@@ -219,6 +226,7 @@ export function startAgent(config: AgentConfig, options: {
       clearTimeout(retryTimer);
       clearInterval(heartbeatTimer);
       clearInterval(watchdog);
+      for(const sender of terminalSenders.values())sender.stop();terminalSenders.clear();
       socket?.terminate();
       if(mini)void mini.close().finally(()=>tasks?.stop());else tasks?.stop();
       activeUsage?.abort();

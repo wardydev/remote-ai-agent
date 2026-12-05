@@ -21,7 +21,7 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
   const tokens=new MiniTokens(),origins=miniOrigins(config),attempts=new Map<string,{at:number;count:number}>();
   const online=()=>registry.list().some(agent=>agent.id===config.AGENT_ID&&agent.online&&agent.capabilities?.includes('mini.remote'));
   const envelope=(type:string,payload:unknown)=>({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type,payload});
-  const terminal=new MiniTerminal(store,tokens,origins,config.TELEGRAM_OWNER_ID!,()=>registry.list().some(agent=>agent.id===config.AGENT_ID&&agent.online&&agent.capabilities?.includes('mini.terminal')),payload=>send(config.AGENT_ID,envelope('mini.terminal.request',payload)));
+  const terminal=new MiniTerminal(store,tokens,origins,config.TELEGRAM_OWNER_ID!,()=>registry.list().some(agent=>agent.id===config.AGENT_ID&&agent.online&&agent.capabilities?.includes('mini.terminal')),payload=>send(config.AGENT_ID,envelope('mini.terminal.request',payload)),event=>app.log.warn(event,'Terminal flow control fault; content omitted'));
   app.addHook('onRequest',async(req,reply)=>{
     if(!req.url.startsWith('/mini-api/'))return;
     reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff');
@@ -47,7 +47,7 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
     return{token:tokens.issue(),expiresIn:3600};
   });
   app.post('/mini-api/logout',async(req)=>{tokens.revoke(req.headers.authorization!.slice(7));return{ok:true};});
-  app.get('/mini-api/state',async()=>({agentId:config.AGENT_ID,online:online(),projects:(await tasks.scripts(config.AGENT_ID))?.projects.map(p=>({id:p.id,name:p.name}))??[],sessions:await store.sessions()}));
+  app.get('/mini-api/state',async()=>({agentId:config.AGENT_ID,online:online(),terminalFlowControl:true,projects:(await tasks.scripts(config.AGENT_ID))?.projects.map(p=>({id:p.id,name:p.name}))??[],sessions:await store.sessions()}));
   app.post('/mini-api/command',async(req,reply)=>{
     const input=req.body as Record<string,unknown>|undefined;
     if(!input||'actorId'in input)return reply.code(400).send({code:'INVALID_COMMAND'});

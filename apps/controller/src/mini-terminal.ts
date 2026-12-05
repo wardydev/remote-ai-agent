@@ -3,17 +3,18 @@ import type{IncomingMessage}from'node:http';
 import type{Duplex}from'node:stream';
 import {WebSocket,WebSocketServer}from'ws';
 import{z}from'zod';
-import type{TerminalFrame,TerminalRequest}from'@remote/protocol';
+import{StreamSender,type TerminalFrame,type TerminalRequest}from'@remote/protocol';
 import type{MiniStore,MiniSession}from'./mini-store.js';
 import type{MiniTokens}from'./mini-auth.js';
 
-const authSchema=z.object({type:z.literal('auth'),token:z.string().min(20).max(128),sessionId:z.string().uuid()}).strict();
+const authSchema=z.object({type:z.literal('auth'),token:z.string().min(20).max(128),sessionId:z.string().uuid(),flowControl:z.boolean().optional()}).strict();
 const inputSchema=z.discriminatedUnion('type',[
  z.object({type:z.literal('input'),sequence:z.number().int().positive(),data:z.string().min(1).max(4096)}).strict(),
  z.object({type:z.literal('resize'),cols:z.number().int().min(20).max(300),rows:z.number().int().min(5).max(150)}).strict(),
  z.object({type:z.literal('close')}).strict(),
+ z.object({type:z.literal('output.ack'),sequence:z.number().int().positive()}).strict(),
 ]);
-type Viewer={ws:WebSocket;session:MiniSession;token:string;sequence:number;lastPong:number};
+type Viewer={ws:WebSocket;session:MiniSession;token:string;sequence:number;lastPong:number;sender:StreamSender;flowControl:boolean;outputSequence:number;outputSent:number;outputAck:number;inflight:Map<number,number>;inflightBytes:number;renderTimer?:ReturnType<typeof setTimeout>};
 
 /** Authenticated browser stream. Tokens stay in the first frame, never URLs/logs. */
 export class MiniTerminal {
@@ -21,7 +22,7 @@ export class MiniTerminal {
  private readonly viewers=new Map<string,Viewer>();
  private readonly timer:ReturnType<typeof setInterval>;
  constructor(private readonly store:MiniStore,private readonly tokens:MiniTokens,private readonly origins:Set<string>,private readonly actor:string,
-  private readonly ready:()=>boolean,private readonly dispatch:(request:TerminalRequest)=>boolean){
+  private readonly ready:()=>boolean,private readonly dispatch:(request:TerminalRequest)=>boolean,private readonly diagnostic:(event:Record<string,unknown>)=>void=()=>{}){
   this.timer=setInterval(()=>{
    for(const[id,viewer]of this.viewers){
     if(!this.tokens.valid(viewer.token)||Date.now()-viewer.lastPong>45000){viewer.ws.close(4401,'Session expired');continue;}
@@ -51,20 +52,30 @@ export class MiniTerminal {
      if(ws.readyState!==WebSocket.OPEN)return;
      if(!session||!this.tokens.valid(auth.data.token)){ws.close(4403,'Unknown session');return;}
      if(!this.ready()){ws.send(JSON.stringify({type:'error',code:'TERMINAL_AGENT_UPGRADE_OR_OFFLINE'}));ws.close(1012,'Agent unavailable');return;}
-     clearTimeout(timeout);this.viewers.set(id,{ws,session,token:auth.data.token,sequence:0,lastPong:Date.now()});
+     clearTimeout(timeout);
+     const sender=new StreamSender(()=>ws,fault=>{
+       const viewer=this.viewers.get(id);const code=fault.reason==='QUEUE_FULL'?'TERMINAL_OUTPUT_QUEUE_FULL':fault.reason==='SEND_STALLED'&&viewer?.flowControl&&viewer.inflightBytes>0&&ws.bufferedAmount<65536?'TERMINAL_RENDER_ACK_TIMEOUT':'TERMINAL_BROWSER_'+fault.reason;
+       this.diagnostic({stage:'TERMINAL_BROWSER_OUTPUT',code,queuedBytes:fault.queuedBytes,bufferedBytes:fault.bufferedBytes,sessionId:session.id});
+       try{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'error',code}));}catch{/* Already disconnected. */}ws.close(1013,code);
+     });
+     this.viewers.set(id,{ws,session,token:auth.data.token,sequence:0,lastPong:Date.now(),sender,flowControl:auth.data.flowControl===true,outputSequence:0,outputSent:0,outputAck:0,inflight:new Map(),inflightBytes:0});
      if(!this.send(id,'attach'))ws.close(1012,'Agent unavailable');
     }).catch(()=>ws.close(1011,'Session unavailable'));return;
    }
    if(!this.tokens.valid(viewer.token)){ws.close(4401,'Session expired');return;}
    const parsed=inputSchema.safeParse(value);if(!parsed.success){ws.close(1008,'Invalid terminal message');return;}
    const input=parsed.data;
+   if(input.type==='output.ack'){
+    if(!viewer.flowControl||input.sequence>viewer.outputSent||input.sequence<viewer.outputAck){ws.close(1008,'Invalid output acknowledgement');return;}
+    const progressed=input.sequence>viewer.outputAck;viewer.outputAck=input.sequence;for(const [sequence,bytes]of viewer.inflight)if(sequence<=input.sequence){viewer.inflightBytes-=bytes;viewer.inflight.delete(sequence);}if(progressed)this.armRenderDeadline(id,viewer);viewer.sender.resume();return;
+   }
    if(input.type==='input'){
     if(input.sequence!==viewer.sequence+1||Buffer.byteLength(input.data)>4096){ws.close(1008,'Invalid input sequence');return;}viewer.sequence=input.sequence;
    }
    const {type,...fields}=input;
    if(!this.send(id,type,fields))ws.close(1012,'Agent unavailable');
   });
-  ws.on('close',()=>{clearTimeout(timeout);if(this.viewers.has(id))this.send(id,'detach');this.viewers.delete(id);});
+  ws.on('close',()=>{clearTimeout(timeout);clearTimeout(this.viewers.get(id)?.renderTimer);this.viewers.get(id)?.sender.stop();if(this.viewers.has(id))this.send(id,'detach');this.viewers.delete(id);});
  }
  private send(id:string,action:TerminalRequest['action'],extra:object={}):boolean{
   const viewer=this.viewers.get(id);if(!viewer)return false;
@@ -74,11 +85,23 @@ export class MiniTerminal {
  frame(frame:TerminalFrame):void{
   const viewer=this.viewers.get(frame.connectionId);if(!viewer||viewer.session.id!==frame.sessionId)return;
   if(!this.tokens.valid(viewer.token)){viewer.ws.close(4401,'Session expired');return;}
-  if(viewer.ws.readyState!==WebSocket.OPEN||viewer.ws.bufferedAmount>131072){viewer.ws.close(1013,'Terminal output backpressure');return;}
-  viewer.ws.send(JSON.stringify(frame));
+  if(viewer.ws.readyState!==WebSocket.OPEN)return;
+  const output=frame.type==='output'&&viewer.flowControl,bytes=frame.type==='output'?Buffer.from(frame.data,'base64').length:0,sequence=output?++viewer.outputSequence:0;
+  const value=output?{...frame,sequence}:frame.type==='state'&&frame.status==='ready'&&viewer.flowControl?{...frame,readyAfter:viewer.outputSequence}:frame;
+  viewer.sender.enqueue(value,{urgent:frame.type==='ack',permit:output?()=>viewer.inflightBytes+bytes<=32768:undefined,onWrite:()=>{
+    if(output){const first=viewer.inflight.size===0;viewer.outputSent=sequence;viewer.inflight.set(sequence,bytes);viewer.inflightBytes+=bytes;if(first)this.armRenderDeadline(frame.connectionId,viewer);}
+  }});
   if(frame.type==='state'&&['replaced','interrupted'].includes(frame.status))viewer.ws.close(4409,frame.status);
+ }
+ private armRenderDeadline(id:string,viewer:Viewer):void{
+  clearTimeout(viewer.renderTimer);viewer.renderTimer=undefined;if(!viewer.inflight.size)return;
+  viewer.renderTimer=setTimeout(()=>{
+    if(this.viewers.get(id)!==viewer||!viewer.inflight.size)return;
+    this.diagnostic({stage:'TERMINAL_RENDER',code:'TERMINAL_RENDER_ACK_TIMEOUT',sessionId:viewer.session.id,inflightBytes:viewer.inflightBytes});
+    try{if(viewer.ws.readyState===WebSocket.OPEN)viewer.ws.send(JSON.stringify({type:'error',code:'TERMINAL_RENDER_ACK_TIMEOUT'}));}catch{/* Already disconnected. */}viewer.ws.close(1013,'Render acknowledgement timeout');
+  },15000);viewer.renderTimer.unref?.();
  }
  disconnect():void{for(const viewer of this.viewers.values())viewer.ws.close(1012,'Agent disconnected');}
  drain():void{for(const ws of this.wss.clients)ws.terminate();}
- async close():Promise<void>{clearInterval(this.timer);for(const ws of this.wss.clients)ws.terminate();await new Promise<void>(resolve=>this.wss.close(()=>resolve()));}
+ async close():Promise<void>{clearInterval(this.timer);for(const viewer of this.viewers.values()){clearTimeout(viewer.renderTimer);viewer.sender.stop();}for(const ws of this.wss.clients)ws.terminate();await new Promise<void>(resolve=>this.wss.close(()=>resolve()));}
 }
