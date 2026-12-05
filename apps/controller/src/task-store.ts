@@ -2,7 +2,7 @@ import {MySqlConversationMemory,type ConversationMemory} from './conversation-me
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
-import { approvalSignature, canTransition, needsApproval, payloadHash, terminalStatuses,
+import { taskPayloadSchema, approvalSignature, canTransition, needsApproval, payloadHash, terminalStatuses,
   type RegistrySnapshot, type ScriptTask, type TaskEventPayload, type TaskPayload, type TaskResult, type TaskStatus } from '@remote/protocol';
 import type { RegistryChange,RegistryChangeResult } from '@remote/protocol';
 import { taskForAgent } from './task-wire.js';
@@ -16,7 +16,7 @@ export interface TaskRecord {
 }
 function decode<T>(value: unknown): T { return typeof value === 'string' ? JSON.parse(value) : value as T; }
 function record(row: RowDataPacket): TaskRecord {
-  return { id: row.id, actorId: row.actor_id, agentId: row.agent_id, payload: decode(row.payload_json), status: row.status,
+  return { id: row.id, actorId: row.actor_id, agentId: row.agent_id, payload: taskPayloadSchema.parse(decode(row.payload_json)), status: row.status,
     expiresAt: Number(row.expires_at), sequence: Number(row.sequence), result: row.result_json ? decode(row.result_json) : undefined,
     version: Number(row.notification_version), cancelRequested: !!row.cancel_requested,approvalId: row.approval_id ?? undefined, notifyChatId: row.notify_chat_id ?? undefined,
     notifyMessageId: row.notify_message_id ? Number(row.notify_message_id) : undefined };
@@ -89,6 +89,8 @@ export class MySqlTaskStore implements TaskStore {
     return rows[0]?.registry_json ? decode(rows[0].registry_json) : undefined;
   }
   async create(actorId: string, agentId: string, payload: TaskPayload, key: string): Promise<TaskRecord> {
+    // MySQL JSON can reorder nested keys; match the schema order used on the wire.
+    payload=taskPayloadSchema.parse(payload);
     return this.transaction(async c => {
       // Serialize submissions/claims on the Agent row; duplicate Telegram
       // updates across Controller restarts return the existing durable task.

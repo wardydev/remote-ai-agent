@@ -1,0 +1,72 @@
+import{test,expect,type Page}from'@playwright/test';
+import{randomUUID}from'node:crypto';
+async function setup(page:Page){
+ const sessions=new Map<string,any>(),packets=new Map<string,any[]>(),commands:any[]=[],streams:any[]=[];
+ const initial={id:randomUUID(),projectId:'poc',createdAt:Date.now(),updatedAt:Date.now()};sessions.set(initial.id,initial);
+ const projects=[{id:'poc',name:'Dummy worker only'},{id:'bot-check',name:'Bot check service API'}];
+ await page.addInitScript(()=>{(window as any).Telegram={WebApp:{initData:'synthetic-owner-session',ready(){},expand(){},setHeaderColor(){},setBackgroundColor(){},onEvent(){},requestFullscreen(){this.isFullscreen=true;},isFullscreen:false}};});
+ await page.route('https://telegram.org/**',route=>route.abort());
+ function event(id:string,kind:string,data:any){const list=packets.get(id)||[];list.push({sessionId:id,sequence:list.length+1,eventId:randomUUID(),part:0,parts:1,body:Buffer.from(JSON.stringify({kind,data})).toString('base64')});packets.set(id,list);}
+ await page.route('**/mini-api/**',async route=>{
+  const url=new URL(route.request().url()),body=route.request().postDataJSON();
+  if(url.pathname.endsWith('/auth'))return route.fulfill({json:{token:'fake-owner-token-for-ui-test'}});
+  if(url.pathname.endsWith('/state'))return route.fulfill({json:{online:true,projects,sessions:[...sessions.values()]}});
+  if(url.pathname.endsWith('/command')){
+   commands.push(body);if(body.action==='open'){
+    sessions.set(body.sessionId,{id:body.sessionId,projectId:body.projectId,createdAt:Date.now(),updatedAt:Date.now()});
+    event(body.sessionId,'state',{status:'ready',cwd:body.projectId==='bot-check'?'C:\\work\\bot-check-service-api':'C:\\work\\dummy-worker'});event(body.sessionId,'command',{id:body.id,status:'accepted',action:'open'});
+   }
+   return route.fulfill({json:{id:body.id,status:'dispatched'}});
+  }
+  if(url.pathname.includes('/events/')){const id=url.pathname.split('/').at(-1)!;return route.fulfill({json:{packets:(packets.get(id)||[]).filter(p=>p.sequence>Number(url.searchParams.get('after')||0)),online:true}});}
+  return route.fulfill({json:{ok:true}});
+ });
+ await page.routeWebSocket('**/mini-api/terminal',ws=>{
+  const stream={messages:[]as any[],sessionId:'',closed:false};streams.push(stream);
+  ws.onMessage(message=>{
+   const value=JSON.parse(message.toString());stream.messages.push(value);
+   if(value.type==='auth'){
+    stream.sessionId=value.sessionId;const project=sessions.get(value.sessionId).projectId;
+    ws.send(JSON.stringify({type:'state',sessionId:value.sessionId,status:'ready',reset:true,cwd:project==='bot-check'?'C:\\work\\bot-check-service-api':'C:\\work\\dummy-worker'}));
+    ws.send(JSON.stringify({type:'output',sessionId:value.sessionId,data:Buffer.from('PS C:\\work\\'+project+'> ').toString('base64')}));
+   }else if(value.type==='input'){
+    ws.send(JSON.stringify({type:'output',sessionId:stream.sessionId,data:Buffer.from(value.data).toString('base64')}));ws.send(JSON.stringify({type:'ack',sequence:value.sequence}));
+   }else if(value.type==='close')ws.send(JSON.stringify({type:'state',status:'closed',sessionId:stream.sessionId}));
+  });ws.onClose(()=>{stream.closed=true;});
+ });
+ const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));await page.goto('/mini-app');await expect(page.locator('#project-cards .project-card')).toHaveCount(2);return{sessions,commands,streams,errors};
+}
+test('starts with an explicit project picker and opens the second project once',async({page},testInfo)=>{
+ const f=await setup(page);expect(f.commands).toHaveLength(0);await expect(page.locator('#project-picker')).toBeVisible();await page.screenshot({path:testInfo.outputPath('project-picker.png')});
+ await page.locator('.project-card[data-project-id="bot-check"]').click();await expect(page.locator('#workspace-title')).toHaveText('Bot check service API');
+ await expect.poll(()=>f.commands.filter(c=>c.action==='open').length).toBe(1);expect(f.commands[0].projectId).toBe('bot-check');
+ await page.locator('#tab-terminal').click();await expect(page.locator('#terminal-state')).toHaveText('Terhubung');await expect(page.locator('#terminal-cwd')).toHaveText('C:\\work\\bot-check-service-api');
+ await expect(page.locator('#terminal-open')).toHaveCount(0);expect(f.errors).toEqual([]);
+});
+test('terminal typing uses its bound realtime channel; switching projects never redirects old input',async({page},testInfo)=>{
+ const f=await setup(page);await page.locator('.project-card[data-project-id="bot-check"]').click();await page.locator('#tab-terminal').click();await expect(page.locator('#terminal-state')).toHaveText('Terhubung');
+ await page.locator('.xterm-helper-textarea').focus();await page.keyboard.type('echo Dad');
+ await expect.poll(()=>f.streams[0].messages.filter((m:any)=>m.type==='input').map((m:any)=>m.data).join('')).toBe('echo Dad');
+ expect(f.commands.some(c=>c.action==='terminal.input'||c.action==='terminal.open')).toBe(false);
+ await page.locator('#terminal-project').click();await page.locator('.project-card[data-project-id="poc"]').click();await expect(page.locator('#terminal-state')).toHaveText('Terhubung');
+ await expect(page.locator('#terminal-cwd')).toHaveText('C:\\work\\dummy-worker');await page.locator('.xterm-helper-textarea').focus();await page.keyboard.type('second');
+ await expect.poll(()=>f.streams.at(-1).messages.filter((m:any)=>m.type==='input').map((m:any)=>m.data).join('')).toBe('second');expect(f.streams[0].closed).toBe(true);
+ expect(f.streams[0].messages.filter((m:any)=>m.type==='input').map((m:any)=>m.data).join('')).toBe('echo Dad');
+ await page.screenshot({path:testInfo.outputPath('terminal.png')});expect(f.errors).toEqual([]);
+});
+test('terminal fills the viewport, fits a mobile keyboard resize and returns to chat',async({page},testInfo)=>{
+ const f=await setup(page);await page.locator('.project-card[data-project-id="bot-check"]').click();await page.locator('#tab-terminal').click();await expect(page.locator('#terminal-state')).toHaveText('Terhubung');
+ await expect(page.locator('.topbar')).toBeHidden();await expect(page.locator('.toolbar')).toBeHidden();
+ const viewport=page.viewportSize()!,box=await page.locator('#terminal-panel').boundingBox();expect(box!.width).toBeGreaterThan(viewport.width-4);expect(box!.height).toBeGreaterThan(viewport.height-4);
+ await page.setViewportSize({width:390,height:480});await expect.poll(async()=>Math.round((await page.locator('.shell').boundingBox())!.height)).toBeLessThanOrEqual(480);
+ await expect(page.locator('#terminal')).toBeVisible();await page.screenshot({path:testInfo.outputPath('keyboard-sized-terminal.png')});
+ await page.locator('#terminal-back').click();await expect(page.locator('#chat-panel')).toBeVisible();await page.locator('#tab-terminal').click();await expect(page.locator('#terminal-state')).toHaveText('Terhubung');expect(f.streams).toHaveLength(1);expect(f.errors).toEqual([]);
+});
+test('project dropdown switches the active workspace and keeps drafts separated',async({page})=>{
+ const f=await setup(page);await page.locator('.project-card[data-project-id="bot-check"]').click();await page.locator('#prompt').fill('Jangan kirim draft project kedua');
+ if(await page.locator('#menu').isVisible())await page.locator('#menu').click();
+ await page.locator('#project').selectOption('poc');await expect(page.locator('#workspace-title')).toHaveText('Dummy worker only');await expect(page.locator('#prompt')).toHaveValue('');
+ if(await page.locator('#menu').isVisible())await page.locator('#menu').click();
+ await page.locator('#project').selectOption('bot-check');await expect(page.locator('#workspace-title')).toHaveText('Bot check service API');await expect(page.locator('#prompt')).toHaveValue('Jangan kirim draft project kedua');
+ expect(f.commands.every(c=>c.action==='open')).toBe(true);expect(f.errors).toEqual([]);
+});

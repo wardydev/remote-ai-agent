@@ -3,33 +3,42 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#111719"><title>Kids · Remote workspace</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/css/xterm.css">
+  <link rel="stylesheet" href="/mini-app/vendor/xterm.css">
   <link rel="stylesheet" href="/mini-app/style.css">
   <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/lib/xterm.js"></script>
-  <script defer src="/mini-app/app.js"></script>
+  <script defer src="/mini-app/vendor/xterm.js"></script>
+  <script defer src="/mini-app/vendor/addon-fit.js"></script>
+  <script type="module" src="/mini-app/app.js"></script>
 </head>
 <body>
   <div class="shell">
     <aside class="rail" id="rail">
       <a class="brand" href="/mini-app"><span class="logo">k<span>•</span></span><span>kids<span class="brand-sub">YOUR REMOTE SIDEKICK</span></span></a>
       <div class="rail-section">WORKSPACE</div>
-      <label class="sr-only" for="project">Pilih workspace</label><select id="project"><option>Menunggu koneksi…</option></select>
+      <label class="sr-only" for="project">Pilih workspace</label><select id="project"><option value="">Pilih project…</option></select>
       <button id="new-session" class="new-session">＋ Percakapan baru</button>
       <div class="rail-section recent-heading">RECENT SESSIONS</div><nav id="sessions" aria-label="Percakapan tersimpan"></nav>
       <div class="rail-bottom"><span class="avatar">D</span><div>Dad’s workspace<small>Native Codex · RDP</small></div><button id="logout" class="icon-button" title="Keluar" aria-label="Keluar">⏻</button></div>
     </aside>
     <main>
       <header class="topbar"><div class="heading"><button id="menu" class="icon-button mobile-menu" aria-label="Daftar sesi">☰</button><span class="workspace-icon">⌘</span><div><strong id="workspace-title">Remote workspace</strong><span id="session-caption">Pilih project untuk memulai</span></div></div><div class="connection"><i id="connection-dot"></i><span id="connection">Not connected</span></div></header>
-      <div class="toolbar"><div class="tabs" role="tablist"><button id="tab-chat" class="active" role="tab" aria-selected="true">✧ AI Chat</button><button id="tab-terminal" role="tab" aria-selected="false">⌨ Terminal</button></div><button id="git-button" class="secondary">⑂ Git changes</button></div>
+      <section id="project-picker" class="project-picker"><div class="eyebrow">DAD’S WORKSPACE</div><h1>Mau cek project<br>yang mana, Dad?</h1><p>Pilih workspace untuk mulai chat atau membuka terminal.</p><div id="project-cards" class="project-cards"></div></section>
+      <div class="toolbar" id="workspace-toolbar" hidden><div class="tabs" role="tablist"><button id="tab-chat" class="active" role="tab" aria-selected="true">✧ AI Chat</button><button id="tab-terminal" role="tab" aria-selected="false">⌨ Terminal</button></div><button id="git-button" class="secondary">⑂ Git changes</button></div>
       <div id="demo-banner" hidden>Preview UI · Data contoh, tidak tersambung ke RDP</div>
-      <section id="chat-panel" class="chat-panel" aria-label="Chat Codex">
+      <section id="chat-panel" hidden class="chat-panel" aria-label="Chat Codex">
         <div id="messages" class="messages" aria-live="polite">
           <div id="welcome" class="welcome"><span class="welcome-mark">✧</span><div class="eyebrow">KIDS IS HERE</div><h1>Ada yang perlu<br>Kids bantu, Dad?</h1><p>Satu workspace. Codex yang sama.<br>Cek kendala, diskusi, lalu perbaiki saat Dad siap.</p><div class="suggestions"><button data-prompt="Periksa struktur project dan jelaskan service utamanya. Jangan mengubah file.">⌕ Jelajahi project</button><button data-prompt="Periksa potensi penyebab error dari source dan log yang tersedia. Jangan mengubah file.">◎ Cari penyebab kendala</button><button data-prompt="Ringkas perubahan Git saat ini tanpa mengubah file.">⑂ Tinjau perubahan</button></div></div>
         </div>
         <div class="composer-area"><div id="activity" class="activity"><span></span><span id="activity-text">Siap saat Dad siap</span><button id="interrupt" hidden>Hentikan</button></div><div class="composer"><label class="sr-only" for="prompt">Pesan untuk Kids</label><textarea id="prompt" rows="2" placeholder="Tanya Kids tentang workspace ini…"></textarea><div class="composer-bottom"><label class="mode"><select id="mode" aria-label="Mode izin"><option value="discuss">◉ Diskusi · read-only</option><option value="code">✧ Coding · workspace write</option></select></label><button id="send" class="send" aria-label="Kirim pesan">↑</button></div></div><div class="composer-tools"><button id="artifacts-button">▧ Hasil preview</button><button id="close-session">Akhiri sesi</button></div><div class="composer-note">Langsung ke Codex di RDP <span>•</span> Dad tetap pegang kendali</div></div>
       </section>
-      <section id="terminal-panel" class="terminal-panel" hidden aria-label="Terminal interaktif"><div class="terminal-heading"><span>POWERSHELL <small id="terminal-state">Belum dibuka</small></span><div><button id="terminal-open" class="secondary">Buka terminal</button><button id="terminal-close" class="secondary">Tutup</button></div></div><p class="terminal-notice">Terminal ini menjalankan perintah langsung di RDP. Tutup terminal sebelum meminta Codex mengerjakan workspace yang sama.</p><div id="terminal"></div><pre id="terminal-fallback" hidden></pre><div class="terminal-keys"><button data-key="\u0003">Ctrl+C</button><button data-key="\t">Tab</button><button data-key="\u001b[A">↑</button><button data-key="\u001b[B">↓</button><button data-key="\u001b[D">←</button><button data-key="\u001b[C">→</button></div><form id="terminal-form"><input id="terminal-input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Perintah PowerShell…" aria-label="Perintah terminal"><button class="secondary">Kirim ↵</button></form></section>
+      <section id="terminal-panel" class="terminal-panel" hidden aria-label="Terminal interaktif">
+        <div class="terminal-heading"><div class="terminal-title"><button id="terminal-back" class="secondary">Chat</button><button id="terminal-project" class="terminal-project">Pilih project</button><small id="terminal-state" role="status">Menghubungkan…</small></div><div class="terminal-actions"><button id="terminal-keyboard" class="secondary" aria-label="Buka keyboard">Keyboard</button><button id="terminal-fullscreen" class="secondary" aria-label="Ubah fullscreen">Fullscreen</button><button id="terminal-close" class="secondary" aria-label="Hentikan terminal">Akhiri</button></div></div>
+        <div class="terminal-location"><span id="terminal-cwd">Folder project</span><span id="terminal-latency"></span></div>
+        <div id="terminal"></div><pre id="terminal-fallback" hidden></pre>
+        <div id="terminal-connection" class="terminal-connection" hidden><span id="terminal-connection-text">Menghubungkan terminal…</span><button id="terminal-retry" class="secondary" hidden>Hubungkan ulang</button></div>
+        <div class="terminal-keys"><button id="terminal-ctrl" aria-pressed="false">Ctrl</button><button data-key="\u0003">Ctrl+C</button><button data-key="\u001b">Esc</button><button data-key="\t">Tab</button><button data-key="\u001b[A" aria-label="Atas">↑</button><button data-key="\u001b[B" aria-label="Bawah">↓</button><button data-key="\u001b[D" aria-label="Kiri">←</button><button data-key="\u001b[C" aria-label="Kanan">→</button><button id="terminal-paste">Paste</button></div>
+        <form id="terminal-form" hidden><input id="terminal-input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Perintah PowerShell…" aria-label="Perintah terminal"><button class="secondary">Kirim</button></form>
+      </section>
       <div id="notice" class="notice" role="status" hidden></div>
     </main>
   </div>

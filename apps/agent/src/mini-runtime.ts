@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import type { MiniCommand, MiniPacket } from '@remote/protocol';
+import type { MiniCommand, MiniPacket,TerminalRequest,TerminalFrame } from '@remote/protocol';
 import type { ExecutionLedger } from './ledger.js';
 import type { ScriptRegistry } from './script-registry.js';
 import { MiniRpc, type NativeRpc } from './mini-rpc.js';
@@ -10,13 +10,17 @@ import { NativeProcessInspector, sameProcess, descendants } from './processes.js
 import type { ProcessIdentity } from './ledger.js';
 
 type Session = { id: string; projectId: string; cwd: string; actorId: string; threadId?: string; process?:ProcessIdentity; sequence: number; outbox: MiniPacket[]; status: string; commands: Record<string,number> };
-type Live = { rpc: NativeRpc; turnId?: string; busy: boolean; uncertain?:boolean; mode?:'discuss'|'code'; terminal: boolean; approvals: Map<string,{ id: string|number; method: string; expires: number }>; review?: GitReview; executing?: GitReview; preparing?:{snapshot:string;text:string} };
+type Live = { rpc: NativeRpc; turnId?: string; busy: boolean; uncertain?:boolean; mode?:'discuss'|'code'; terminal: boolean; realtime?:boolean; terminalHistory?:Buffer; approvals: Map<string,{ id: string|number; method: string; expires: number }>; review?: GitReview; executing?: GitReview; preparing?:{snapshot:string;text:string} };
+type TerminalMessage<T=TerminalFrame>=T extends TerminalFrame?Omit<T,'connectionId'|'sessionId'>:never;
 const approvalMethods = new Set(['item/commandExecution/requestApproval','item/fileChange/requestApproval']);
 export class MiniRuntime {
   private readonly sessions = new Map<string,Session>();
   private readonly live = new Map<string,Live>();
   private readonly processing = new Set<string>();
   private stopped=false;
+  terminalSink?:(frame:TerminalFrame)=>void;
+  private readonly attaching=new Set<string>();
+  private readonly viewers=new Map<string,{request:TerminalRequest;sequence:number;expires:number;queue:Promise<void>;bytes:number}>();
   constructor(private readonly registry: ScriptRegistry, private readonly ledger: Pick<ExecutionLedger,'workflow'>,
     private readonly directory: string, private readonly executable?: string, private readonly terminalEnabled=false,
     private readonly authReady:()=>boolean=()=>true,
@@ -40,10 +44,51 @@ export class MiniRuntime {
     this.save(session);
   }
   packets():MiniPacket[] {
+    for(const [id,viewer]of this.viewers)if(viewer.expires<Date.now())this.viewers.delete(id);
     for(const [id,live]of this.live)for(const [approvalId,approval]of live.approvals)if(approval.expires<Date.now()){
       live.approvals.delete(approvalId);try{live.rpc.answer(approval.id,{decision:'decline'});this.emit(this.sessions.get(id)!,'approval.resolved',{id:approvalId,accept:false,expired:true});}catch{/* transport interruption is reported separately */}
     }
     return [...this.sessions.values()].flatMap(s=>s.outbox.slice(0,32)).slice(0,64);
+  }
+  /** Ephemeral ordered PTY channel. No keystroke/task/database journal or replay. */
+  async terminal(request:TerminalRequest):Promise<void>{
+    const session=this.sessions.get(request.sessionId),send=(frame:TerminalMessage)=>this.terminalSink?.({...frame,connectionId:request.connectionId,sessionId:request.sessionId}as TerminalFrame);
+    if(this.stopped||request.expiresAt<Date.now()||request.expiresAt>Date.now()+60000||!session||session.actorId!==request.actorId||session.projectId!==request.projectId){send({type:'error',code:'TERMINAL_BINDING_DENIED'});return;}
+    let ownsAttach=false;
+    try{
+      if(!this.terminalEnabled)throw new Error('TERMINAL_DISABLED');
+      if(request.action==='attach'){
+        if(this.processing.has(session.id)||this.attaching.has(session.id))throw new Error('SESSION_BUSY');
+        this.attaching.add(session.id);ownsAttach=true;
+        const previous=this.viewers.get(session.id);
+        if(previous&&previous.request.connectionId!==request.connectionId)this.terminalSink?.({connectionId:previous.request.connectionId,sessionId:session.id,type:'state',status:'replaced'});
+        const live=this.live.get(session.id);if(!live)throw new Error('OPEN_SESSION_FIRST');
+        if(live.uncertain)throw new Error('SESSION_RECOVERY_REQUIRED');
+        live.realtime=true;
+        if(!live.terminal)await this.perform(session,{...request,id:randomUUID(),action:'terminal.open'}as MiniCommand);
+        this.viewers.set(session.id,{request,sequence:0,expires:Date.now()+45000,queue:Promise.resolve(),bytes:0});live.realtime=true;
+        send({type:'state',status:'ready',cwd:session.cwd,reset:true});
+        const history=live.terminalHistory??Buffer.alloc(0);for(let offset=0;offset<history.length;offset+=4096)send({type:'output',data:history.subarray(offset,offset+4096).toString('base64')});return;
+      }
+      const viewer=this.viewers.get(session.id);
+      if(!viewer||viewer.request.connectionId!==request.connectionId||viewer.expires<Date.now())throw new Error('TERMINAL_CHANNEL_EXPIRED');
+      viewer.expires=Date.now()+45000;
+      if(request.action==='detach'){this.viewers.delete(session.id);return;}
+      if(request.action==='keepalive')return;
+      const live=this.live.get(session.id);if(!live?.terminal)throw new Error('TERMINAL_NOT_OPEN');
+      if(request.action==='input'){
+        if(request.sequence!==viewer.sequence+1||Buffer.byteLength(request.data)>4096)throw new Error('TERMINAL_SEQUENCE_MISMATCH');
+        viewer.sequence=request.sequence;viewer.bytes+=Buffer.byteLength(request.data);if(viewer.bytes>65536)throw new Error('TERMINAL_BACKPRESSURE');
+        viewer.queue=viewer.queue.then(async()=>{
+          if(this.viewers.get(session.id)!==viewer||viewer.expires<Date.now())throw new Error('TERMINAL_CHANNEL_EXPIRED');
+          await live.rpc.call('process/writeStdin',{processHandle:'terminal',deltaBase64:Buffer.from(request.data).toString('base64')});send({type:'ack',sequence:request.sequence});
+        }).catch(()=>{if(this.viewers.get(session.id)===viewer)this.viewers.delete(session.id);send({type:'error',code:'TERMINAL_INPUT_UNCONFIRMED'});}).finally(()=>{viewer.bytes-=Buffer.byteLength(request.data);});
+        return;
+      }
+      if(request.action==='resize')await live.rpc.call('process/resizePty',{processHandle:'terminal',size:{cols:request.cols,rows:request.rows}});
+      if(request.action==='close'){await this.perform(session,{...request,id:randomUUID(),action:'terminal.close'}as MiniCommand);this.viewers.delete(session.id);send({type:'state',status:'closed'});}
+    }catch(error){const code=error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:'TERMINAL_UNAVAILABLE';send({type:'error',code});}
+    finally{if(ownsAttach)this.attaching.delete(session.id);}
   }
   ack(id:string,sequence:number):void { const s=this.sessions.get(id);if(s&&sequence<=s.sequence){s.outbox=s.outbox.filter(packet=>packet.sequence>sequence);this.save(s);} }
   async execute(command:MiniCommand):Promise<void> {
@@ -70,10 +115,10 @@ export class MiniRuntime {
       this.emit(session,'error',{code,commandId:command.id});
     } finally { if(serial)this.processing.delete(session.id); }
   }
-  private workspaceIdle(session:Session):void {
+  private workspaceIdle(session:Session,readOnly=false):void {
     for(const id of this.processing)if(id!==session.id&&this.sessions.get(id)?.cwd===session.cwd)throw new Error('WORKSPACE_IN_USE');
     if(this.live.get(session.id)?.uncertain)throw new Error('SESSION_RECOVERY_REQUIRED');
-    for(const [id,live] of this.live)if(this.sessions.get(id)?.cwd===session.cwd&&(live.busy||live.terminal))throw new Error(id===session.id?'CLOSE_TERMINAL_OR_WAIT_FOR_TURN':'WORKSPACE_IN_USE');
+    for(const [id,live] of this.live)if(this.sessions.get(id)?.cwd===session.cwd&&(live.busy||(live.terminal&&!(readOnly&&id===session.id))))throw new Error(id===session.id?'CLOSE_TERMINAL_OR_WAIT_FOR_TURN':'WORKSPACE_IN_USE');
   }
   private async connect(session:Session):Promise<Live> {
     const existing=this.live.get(session.id);if(existing)return existing;
@@ -84,7 +129,7 @@ export class MiniRuntime {
     // Explicit reopen is the recovery boundary. Never attach to a reused PID.
     if(session.process){const inspector=new NativeProcessInspector(),list=await inspector.list();if(list.some(p=>sameProcess(p,session.process!)))await inspector.stopTree(session.process,descendants(session.process,list));session.process=undefined;this.save(session);}
     const rpc=this.factory(session.cwd,(method,params,id)=>this.notification(session,method,params,id),()=>{
-      const live=this.live.get(session.id);if(live?.rpc===rpc){this.live.delete(session.id);session.status='interrupted';try{this.emit(session,'state',{status:'interrupted',reason:'APP_SERVER_EXIT'});}catch{try{this.save(session);}catch{/* Persistent runtime is already stopping. */}}}
+      const live=this.live.get(session.id);if(live?.rpc===rpc){const viewer=this.viewers.get(session.id);if(viewer)this.terminalSink?.({connectionId:viewer.request.connectionId,sessionId:session.id,type:'state',status:'interrupted'});this.viewers.delete(session.id);this.live.delete(session.id);session.status='interrupted';try{this.emit(session,'state',{status:'interrupted',reason:'APP_SERVER_EXIT'});}catch{try{this.save(session);}catch{/* Persistent runtime is already stopping. */}}}
     },identity=>{session.process=identity;this.save(session);});
     const live:Live={rpc,busy:false,terminal:false,approvals:new Map()};this.live.set(session.id,live);
     try {
@@ -97,7 +142,7 @@ export class MiniRuntime {
     }catch(error){this.live.delete(session.id);await rpc.close();throw error;}
   }
   private async turn(session:Session,text:string,mode:'discuss'|'code',outputSchema?:unknown):Promise<void> {
-    this.workspaceIdle(session);const live=await this.connect(session);
+    this.workspaceIdle(session,mode==='discuss');const live=await this.connect(session);
     const artifacts=path.join(this.directory,'mini-artifacts',session.id);
     if(mode==='code')await mkdir(artifacts,{recursive:true,mode:0o700});
     live.busy=true;live.mode=mode;session.status='running';this.emit(session,'user',{text,mode});
@@ -109,7 +154,7 @@ export class MiniRuntime {
     }catch(error){live.uncertain=true;session.status='interrupted';this.save(session);throw error;}
   }
   private async perform(session:Session,command:MiniCommand):Promise<void> {
-    if(command.action==='open'){await this.connect(session);return;}
+    if(command.action==='open'){const live=await this.connect(session);this.emit(session,'state',{status:live.busy?'running':'ready',threadId:session.threadId,cwd:session.cwd});return;}
     if(command.action==='turn'){await this.turn(session,command.text,command.mode);return;}
     const live=this.live.get(session.id);
     if(command.action==='artifacts'){await this.artifacts(session);return;}
@@ -144,11 +189,12 @@ export class MiniRuntime {
     if(command.action==='terminal.open') {
       if(!this.terminalEnabled)throw new Error('TERMINAL_DISABLED');this.workspaceIdle(session);
       live.terminal=true;
-      try {await live.rpc.call('process/spawn',{processHandle:'terminal',command:process.platform==='win32'?[path.join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),'-NoLogo','-NoProfile']:['/bin/bash','--noprofile','--norc'],cwd:session.cwd,tty:true,streamStdin:true,streamStdoutStderr:true,size:{cols:100,rows:30},timeoutMs:null,outputBytesCap:4_194_304});}
+      try {await live.rpc.call('process/spawn',{processHandle:'terminal',command:process.platform==='win32'?[path.join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),'-NoLogo','-NoProfile']:['/bin/bash','--noprofile','--norc'],cwd:session.cwd,tty:true,streamStdin:true,streamStdoutStderr:true,size:{cols:100,rows:30},timeoutMs:null,outputBytesCap:live.realtime?null:4_194_304});}
       catch(error){live.uncertain=true;throw error;}
       if(live.terminal)this.emit(session,'terminal.state',{status:'open'});return;
     }
     if(!live.terminal)throw new Error('TERMINAL_NOT_OPEN');
+    if(live.realtime&&['terminal.input','terminal.resize'].includes(command.action))throw new Error('TERMINAL_USE_REALTIME');
     if(command.action==='terminal.input')await live.rpc.call('process/writeStdin',{processHandle:'terminal',deltaBase64:Buffer.from(command.data).toString('base64')});
     else if(command.action==='terminal.resize')await live.rpc.call('process/resizePty',{processHandle:'terminal',size:{cols:command.cols,rows:command.rows}});
     else if(command.action==='terminal.close'){await live.rpc.call('process/kill',{processHandle:'terminal'});live.terminal=false;this.emit(session,'terminal.state',{status:'closed'});}
@@ -164,6 +210,14 @@ export class MiniRuntime {
       // Exclude raw model reasoning, account notifications and internal credential state.
       if(method==='process/outputDelta'||method==='process/exited') {
         if(params.processHandle!=='terminal')return;
+        if(method==='process/outputDelta'){
+          const bytes=Buffer.from(params.deltaBase64,'base64');live.terminalHistory=Buffer.concat([live.terminalHistory??Buffer.alloc(0),bytes]).subarray(-131072);
+          const viewer=this.viewers.get(session.id);
+          if(live.realtime){if(viewer&&viewer.expires>Date.now())for(let offset=0;offset<bytes.length;offset+=4096)this.terminalSink?.({connectionId:viewer.request.connectionId,sessionId:session.id,type:'output',data:bytes.subarray(offset,offset+4096).toString('base64')});return;}
+        }
+        if(method==='process/exited'){
+          const viewer=this.viewers.get(session.id);if(viewer)this.terminalSink?.({connectionId:viewer.request.connectionId,sessionId:session.id,type:'state',status:'closed'});this.viewers.delete(session.id);
+        }
         if(method==='process/exited'){live.terminal=false;this.emit(session,'terminal.state',{status:'exited',exitCode:params.exitCode});}
         else this.emit(session,'terminal.output',params);return;
       }

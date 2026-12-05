@@ -3,9 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "scripts": { "dev": "tsx src/index.ts", "start": "node dist/index.js", "build": "tsc", "typecheck": "tsc --noEmit" },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@remote/protocol": "workspace:*",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "dotenv": "^16.6.0",
     "fastify": "^5.4.0",
     "grammy": "^1.36.0",

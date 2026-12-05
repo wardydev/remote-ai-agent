@@ -22,3 +22,7 @@ logs/agent-loop/
 
 # Local Mini App menu backup
 .mini-menu-backup.json
+
+# Browser test artifacts
+test-results/
+playwright-report/

@@ -59,6 +59,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
 
   app.server.on('upgrade', (request, socket, head) => {
     socket.on('error', () => {});
+    if(mini?.terminal.upgrade(request,socket,head))return;
     const idHeader = request.headers['x-agent-id'];
     const id = typeof idHeader === 'string' ? idHeader : undefined;
     if (request.url !== '/agent' || !validAgentCredentials(config.AGENT_ID, config.AGENT_TOKEN, id, request.headers.authorization)) {
@@ -99,7 +100,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
           clearTimeout(registrationTimeout);
           const previous = sockets.get(agentId);
           if (previous) {
-            codexAuth?.disconnect();
+            mini?.terminal.disconnect();codexAuth?.disconnect();
             usage.disconnect(agentId);
             void tasks?.disconnect().catch(() => app.log.error('Could not persist replaced Agent state'));
           }
@@ -115,6 +116,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         }
         if (sockets.get(agentId) !== ws) { ws.close(1008, 'Connection superseded'); return; }
         lastSeen = Date.now();
+        if(event.type==='mini.terminal.frame'){mini?.terminal.frame(event.payload);return;}
         if(event.type==='mini.packet'){
           if(!mini||!registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('mini.remote')))return;
           if(pendingEvents>=100){ws.close(1013,'Persistence backpressure');return;}pendingEvents++;
@@ -162,7 +164,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         clearTimeout(registrationTimeout);
         clearInterval(watchdog);
         if (sockets.get(agentId) === ws) {
-          sockets.delete(agentId);
+          mini?.terminal.disconnect();sockets.delete(agentId);
           registry.disconnect(agentId);
           codexAuth?.disconnect();
           usage.disconnect(agentId);
@@ -173,6 +175,8 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
     });
   });
 
+  // Upgraded sockets must be drained before HTTP close waits for connections.
+  app.addHook('preClose',async()=>{mini?.terminal.drain();for(const ws of wss.clients)ws.terminate();});
   app.addHook('onClose', async () => {
     usage.close();credentials?.close();inspection?.close();
     clearInterval(taskTimer);

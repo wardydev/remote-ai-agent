@@ -34,6 +34,14 @@ export function startAgent(config: AgentConfig, options: {
   let stopped = false;
   let failures = 0;
   let socket: WebSocket | undefined;
+  const terminalFaults=new Map<string,number>();
+  if(mini)mini.terminalSink=payload=>{
+    if(socket?.readyState!==WebSocket.OPEN||terminalFaults.has(payload.connectionId))return;
+    for(const [id,at]of terminalFaults)if(Date.now()-at>60000)terminalFaults.delete(id);
+    const backpressure=socket.bufferedAmount>MAX_PAYLOAD_BYTES*8;
+    if(backpressure)terminalFaults.set(payload.connectionId,Date.now());
+    try{socket.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'mini.terminal.frame',payload:backpressure?{connectionId:payload.connectionId,sessionId:payload.sessionId,type:'error',code:'TERMINAL_BACKPRESSURE'}:payload}));}catch{/* Terminal reconnection must not replay input or disconnect script control. */}
+  };
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let watchdog: ReturnType<typeof setInterval> | undefined;
@@ -81,7 +89,7 @@ export function startAgent(config: AgentConfig, options: {
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(mini?['mini.remote']:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(mini?['mini.remote',...(config.REMOTE_TERMINAL_ENABLED==='true'?['mini.terminal']:[])]:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));
@@ -97,6 +105,7 @@ export function startAgent(config: AgentConfig, options: {
         ws.close(1008, 'Invalid controller event'); return;
       }
       const event = parsed.data;
+      if(event.type==='mini.terminal.request'){if(registered&&mini)void mini.terminal(event.payload).catch(()=>logger.warn('Realtime terminal request unavailable'));return;}
       if(event.type==='mini.command'){if(registered&&mini)void mini.execute(event.payload).catch(()=>logger.warn('Mini App command interrupted; no automatic replay'));return;}
       if(event.type==='mini.ack'){if(registered)mini?.ack(event.payload.sessionId,event.payload.sequence);return;}
       if(event.type==='inspection.request'){if(!registered||!tasks)return;void tasks.inspect(event.payload).then(payload=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'inspection.result',payload}));}).catch(()=>logger.warn('Inspection unavailable'));return;}

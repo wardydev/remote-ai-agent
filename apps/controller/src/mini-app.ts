@@ -1,3 +1,5 @@
+import{miniAssets}from'./mini-assets.js';
+import {MiniTerminal}from'./mini-terminal.js';
 import type { FastifyInstance } from 'fastify';
 import { createHash, timingSafeEqual,randomUUID } from 'node:crypto';
 import { readFile,mkdir,writeFile,unlink } from 'node:fs/promises';
@@ -19,6 +21,7 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
   const tokens=new MiniTokens(),origins=miniOrigins(config),attempts=new Map<string,{at:number;count:number}>();
   const online=()=>registry.list().some(agent=>agent.id===config.AGENT_ID&&agent.online&&agent.capabilities?.includes('mini.remote'));
   const envelope=(type:string,payload:unknown)=>({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type,payload});
+  const terminal=new MiniTerminal(store,tokens,origins,config.TELEGRAM_OWNER_ID!,()=>registry.list().some(agent=>agent.id===config.AGENT_ID&&agent.online&&agent.capabilities?.includes('mini.terminal')),payload=>send(config.AGENT_ID,envelope('mini.terminal.request',payload)));
   app.addHook('onRequest',async(req,reply)=>{
     if(!req.url.startsWith('/mini-api/'))return;
     reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff');
@@ -79,9 +82,8 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
     return reply.header('Content-Security-Policy',"default-src 'none'").type(rows[0].mime).send(Buffer.from(value.body,'base64'));
   });
   // Static UI is deliberately separate from dashboard authentication.
-  const ui=new URL('../ui/mini/',import.meta.url);
-  const assets:{[key:string]:{file:string;type:string}}={ '/mini-app':{file:'index.html',type:'text/html'},'/mini-app/':{file:'index.html',type:'text/html'},'/mini-app/app.js':{file:'app.js',type:'text/javascript'},'/mini-app/style.css':{file:'style.css',type:'text/css'} };
-  for(const [route,asset]of Object.entries(assets))app.get(route,async(_,reply)=>reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer').header('Content-Security-Policy',`default-src 'self'; script-src 'self' https://telegram.org https://cdn.jsdelivr.net; style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; connect-src 'self' ${[...origins].join(' ')}; img-src 'self' blob:; frame-ancestors https://web.telegram.org https://*.telegram.org; base-uri 'none'; object-src 'none'`).type(asset.type).send(await readFile(new URL(asset.file,ui),'utf8')));
+  const assets=miniAssets();
+  for(const [route,asset]of Object.entries(assets))app.get(route,async(_,reply)=>reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer').header('Content-Security-Policy',`default-src 'self'; script-src 'self' https://telegram.org https://cdn.jsdelivr.net; style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; connect-src 'self' ${[...origins,...[...origins].map(origin=>origin.replace(/^https:/,'wss:').replace(/^http:/,'ws:'))].join(' ')}; img-src 'self' blob:; frame-ancestors https://web.telegram.org https://*.telegram.org; base-uri 'none'; object-src 'none'`).type(asset.type).send(await readFile(asset.file,'utf8')));
   async function accept(packet:MiniPacket):Promise<void> {
     const cursor=await store.packet(packet);
     if(packet.part===packet.parts-1){
@@ -110,6 +112,6 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
     const [expired]=await store.pool.execute<RowDataPacket[]>('SELECT id FROM raa_mini_artifacts WHERE expires_at<? LIMIT 100',[Date.now()]);
     for(const row of expired){await unlink(path.join(config.MINI_APP_DATA_DIR!,`${row.id}.enc`)).catch((error:NodeJS.ErrnoException)=>{if(error.code!=='ENOENT')throw error;});await store.pool.execute('DELETE FROM raa_mini_artifacts WHERE id=?',[row.id]);}
   })().catch(()=>app.log.warn('Mini App artifact retention pending')).finally(()=>{cleaning=false;});},3600000);retention.unref();
-  app.addHook('onClose',async()=>{clearInterval(retention);});
-  return{accept};
+  app.addHook('onClose',async()=>{clearInterval(retention);await terminal.close();});
+  return{accept,terminal};
 }

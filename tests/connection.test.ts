@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID,createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
@@ -7,6 +7,7 @@ import { createController } from '../apps/controller/src/server.js';
 import { startAgent } from '../apps/agent/src/client.js';
 import { agentConfigSchema } from '../apps/agent/src/config.js';
 import type { TaskStore } from '../apps/controller/src/task-store.js';
+import type {MiniStore}from'../apps/controller/src/mini-store.js';
 
 const token = 'a'.repeat(64);
 const config = controllerConfigSchema.parse({ AGENT_ID: 'rdp-01', AGENT_TOKEN: token, LOG_LEVEL: 'silent' });
@@ -32,6 +33,28 @@ function register(ws: WebSocket, agentId = 'rdp-01', scripts = false) {
 }
 
 describe('real Controller WebSocket handshake', () => {
+  it('closes an HTTP server with an upgraded Agent still connected',async()=>{
+    const controller=await fixture(),ws=connect(controller.url);await once(ws,'open');const ack=once(ws,'message');register(ws);await ack;
+    let timer:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([controller.app.close(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('UPGRADED_SOCKET_SHUTDOWN_HUNG')),2000);})]);}finally{clearTimeout(timer);}
+  });
+  it('relays real browser/Agent terminal WebSockets without durable task or packet writes',async()=>{
+    const id=randomUUID(),bot='1000:test-token',origin='https://mini.example.test';
+    const c=controllerConfigSchema.parse({AGENT_ID:'rdp-01',AGENT_TOKEN:token,LOG_LEVEL:'silent',TASKS_ENABLED:'true',TELEGRAM_OWNER_ID:'123',TELEGRAM_BOT_TOKEN:bot,MINI_APP_ENABLED:'true',MINI_APP_URL:origin+'/mini-app',MINI_APP_DATA_KEY:'ab'.repeat(32),MINI_APP_DATA_DIR:'/tmp/mini-connection-test'});
+    const taskStore={recover:vi.fn(async()=>{}),uncertain:vi.fn(async()=>[]),claim:vi.fn(async()=>undefined),event:vi.fn()};
+    const miniStore={session:vi.fn(async(value:string)=>value===id?{id,projectId:'second',createdAt:0,updatedAt:0,cursor:0}:undefined),command:vi.fn(),packet:vi.fn()};
+    const controller=createController(c,taskStore as unknown as TaskStore,miniStore as unknown as MiniStore);cleanup.push(()=>controller.app.close());
+    const address=await controller.app.listen({host:'127.0.0.1',port:0}),agent=connect(address.replace('http:','ws:')+'/agent');await once(agent,'open');
+    let next=once(agent,'message');agent.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:'rdp-01',timestamp:new Date().toISOString(),type:'agent.register',payload:{agentVersion:'0.1.0',metrics,capabilities:['system.status','mini.remote','mini.terminal']}}));await next;
+    const fields=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123})});fields.set('hash',createHmac('sha256',createHmac('sha256','WebAppData').update(bot).digest()).update([...fields].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${k}=${v}`).join('\n')).digest('hex'));
+    const auth=await controller.app.inject({method:'POST',url:'/mini-api/auth',headers:{origin},payload:{initData:fields.toString()}});expect(auth.statusCode).toBe(200);
+    const browser=new WebSocket(address.replace('http:','ws:')+'/mini-api/terminal',{origin});cleanup.push(()=>browser.terminate());await once(browser,'open');
+    next=once(agent,'message');browser.send(JSON.stringify({type:'auth',token:auth.json().token,sessionId:id}));const request=JSON.parse((await next)[0].toString());expect(request.type).toBe('mini.terminal.request');expect(request.payload).toMatchObject({action:'attach',sessionId:id,projectId:'second',actorId:'123'});
+    const binding={connectionId:request.payload.connectionId,sessionId:id},send=(payload:unknown)=>agent.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:'rdp-01',timestamp:new Date().toISOString(),type:'mini.terminal.frame',payload}));
+    next=once(browser,'message');send({...binding,type:'state',status:'ready',cwd:'C:/work/second',reset:true});expect(JSON.parse((await next)[0].toString()).cwd).toBe('C:/work/second');
+    next=once(agent,'message');browser.send(JSON.stringify({type:'input',sequence:1,data:'echo Dad\r'}));expect(JSON.parse((await next)[0].toString()).payload).toMatchObject({action:'input',sequence:1,data:'echo Dad\r'});
+    next=once(browser,'message');send({...binding,type:'output',data:Buffer.from('Dad\r\n').toString('base64')});expect(Buffer.from(JSON.parse((await next)[0].toString()).data,'base64').toString()).toBe('Dad\r\n');
+    expect(taskStore.event).not.toHaveBeenCalled();expect(miniStore.command).not.toHaveBeenCalled();expect(miniStore.packet).not.toHaveBeenCalled();
+  });
   it('rejects an unauthenticated connection before registering an agent', async () => {
     const controller = await fixture();
     const ws = new WebSocket(controller.url);

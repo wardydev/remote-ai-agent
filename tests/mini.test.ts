@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createController } from '../apps/controller/src/server.js';
 import { verifyMiniInitData,MiniTokens } from '../apps/controller/src/mini-auth.js';
 import { MiniCipher,type MiniStore,type MiniSession } from '../apps/controller/src/mini-store.js';
-import { miniCommandSchema,type MiniCommand,type MiniPacket } from '../packages/protocol/src/index.js';
+import { miniCommandSchema,type MiniCommand,type MiniPacket,type TerminalRequest,type TerminalFrame } from '../packages/protocol/src/index.js';
 import { MiniRuntime } from '../apps/agent/src/mini-runtime.js';
 import { prepareGit,git,gitSnapshot,safeGitFile } from '../apps/agent/src/mini-git.js';
 import type { ScriptRegistry } from '../apps/agent/src/script-registry.js';
@@ -63,6 +63,32 @@ describe('Mini App authentication and storage',()=>{
   });
 });
 describe('Mini App native session boundaries',()=>{
+  it('streams ordered terminal input/output without task or keystroke journals, reattaches without spawning twice',async()=>{
+    const f=await runtimeFixture(),frames:TerminalFrame[]=[];f.runtime.terminalSink=frame=>frames.push(frame);
+    const binding={sessionId:f.open.sessionId,connectionId:randomUUID(),projectId:'demo',actorId:owner,expiresAt:Date.now()+30000};
+    await f.runtime.terminal({...binding,action:'attach'});expect(frames.some(frame=>frame.type==='state'&&frame.status==='ready'&&frame.cwd===f.dir)).toBe(true);
+    const packets=structuredClone(f.runtime.packets());
+    await f.runtime.terminal({...binding,action:'input',sequence:1,data:'node --version\r'});
+    await vi.waitFor(()=>expect(frames.some(frame=>frame.type==='ack'&&frame.sequence===1)).toBe(true));
+    f.notify('process/outputDelta',{processHandle:'terminal',deltaBase64:Buffer.from('v24.0.0\r\n').toString('base64')});
+    expect(frames.some(frame=>frame.type==='output')).toBe(true);expect(f.runtime.packets()).toEqual(packets);
+    await f.runtime.terminal({...binding,action:'input',sequence:1,data:'REPLAY'});
+    expect(f.call.mock.calls.filter(([method])=>method==='process/writeStdin')).toHaveLength(1);
+    await f.runtime.terminal({...binding,action:'detach'});await f.runtime.terminal({...binding,connectionId:randomUUID(),action:'attach'});
+    expect(f.call.mock.calls.filter(([method])=>method==='process/spawn')).toHaveLength(1);
+    expect(f.call.mock.calls.some(([method])=>method==='process/kill')).toBe(false);
+  });
+  it('rejects cross-project, actor, viewer and expired terminal bindings',async()=>{
+    const f=await runtimeFixture(),frames:TerminalFrame[]=[];f.runtime.terminalSink=frame=>frames.push(frame);
+    const binding={sessionId:f.open.sessionId,connectionId:randomUUID(),projectId:'demo',actorId:owner,expiresAt:Date.now()+30000};
+    await f.runtime.terminal({...binding,actorId:'999',action:'attach'});await f.runtime.terminal({...binding,projectId:'other',action:'attach'});
+    expect(f.call.mock.calls.some(([method])=>method==='process/spawn')).toBe(false);
+    await f.runtime.terminal({...binding,action:'attach'});
+    await f.runtime.terminal({...binding,connectionId:randomUUID(),action:'input',sequence:1,data:'wrong viewer'});
+    await f.runtime.terminal({...binding,expiresAt:Date.now()-1,action:'input',sequence:1,data:'expired'});
+    expect(f.call.mock.calls.some(([method])=>method==='process/writeStdin')).toBe(false);
+    expect(frames.filter(frame=>frame.type==='error').length).toBeGreaterThanOrEqual(4);
+  });
   it('starts discussion read-only and never replays duplicate turns',async()=>{
     const f=await runtimeFixture(),command=f.command('turn',{text:'Periksa file',mode:'discuss'});await f.runtime.execute(command);await f.runtime.execute(command);
     expect(f.call.mock.calls.filter(([method])=>method==='turn/start')).toHaveLength(1);

@@ -38,9 +38,11 @@
     "dummy:worker": "node fixtures/dummy-worker/worker.mjs",
     "mini:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/mini-check.ts",
     "mini:preview": "node --import tsx scripts/mini-preview.ts",
-    "mini:menu": "node --import tsx scripts/mini-menu.ts"
+    "mini:menu": "node --import tsx scripts/mini-menu.ts",
+    "test:mini-ui": "playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/node": "^22.0.0",
     "@types/ws": "^8.18.0",
     "dotenv": "^16.6.0",

@@ -22,3 +22,22 @@ export type MiniCommand = z.infer<typeof miniCommandSchema>;
 export const miniPacketSchema = z.object({ sessionId: z.string().uuid(), sequence: z.number().int().positive(), eventId: z.string().uuid(), part: z.number().int().min(0).max(255), parts: z.number().int().min(1).max(256), body: z.string().max(5600).regex(/^[A-Za-z0-9+/]*={0,2}$/) }).strict();
 export type MiniPacket = z.infer<typeof miniPacketSchema>;
 export const miniAckSchema = z.object({ sessionId: z.string().uuid(), sequence: z.number().int().nonnegative() }).strict();
+
+const terminalBase={connectionId:z.string().uuid(),sessionId:z.string().uuid(),projectId:base.projectId,actorId:base.actorId,expiresAt:base.expiresAt};
+export const terminalRequestSchema=z.discriminatedUnion('action',[
+  z.object({...terminalBase,action:z.literal('attach')}).strict(),
+  z.object({...terminalBase,action:z.literal('input'),sequence:z.number().int().positive(),data:z.string().min(1).max(4096)}).strict(),
+  z.object({...terminalBase,action:z.literal('resize'),cols:z.number().int().min(20).max(300),rows:z.number().int().min(5).max(150)}).strict(),
+  z.object({...terminalBase,action:z.literal('detach')}).strict(),
+  z.object({...terminalBase,action:z.literal('keepalive')}).strict(),
+  z.object({...terminalBase,action:z.literal('close')}).strict(),
+]);
+export type TerminalRequest=z.infer<typeof terminalRequestSchema>;
+const frameBase={connectionId:z.string().uuid(),sessionId:z.string().uuid()};
+export const terminalFrameSchema=z.discriminatedUnion('type',[
+  z.object({...frameBase,type:z.literal('state'),status:z.enum(['ready','closed','replaced','interrupted']),cwd:z.string().max(1024).optional(),reset:z.boolean().optional()}).strict(),
+  z.object({...frameBase,type:z.literal('output'),data:z.string().max(5600).regex(/^[A-Za-z0-9+/]*={0,2}$/)}).strict(),
+  z.object({...frameBase,type:z.literal('ack'),sequence:z.number().int().positive()}).strict(),
+  z.object({...frameBase,type:z.literal('error'),code:z.string().regex(/^[A-Z0-9_]{1,80}$/)}).strict(),
+]);
+export type TerminalFrame=z.infer<typeof terminalFrameSchema>;

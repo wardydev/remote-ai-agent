@@ -38,7 +38,7 @@ chmod 700 /home/akunbox-arkad/mini-app-private
 
 Directory harus bisa ditulis oleh user PM2 dan berada **di luar document root**. Simpan key bersama backup privat; menggantinya membuat event/gambar lama tidak bisa dibaca. Jangan kirim key ke Telegram/Git. Restart **proses Controller yang sekarang**, memakai nama PM2 yang Dad gunakan, dan `--update-env` bila environment PM2 berubah. Jangan menjalankan Controller/polling kedua.
 
-Reverse proxy HTTPS tetap menuju `127.0.0.1:4002`. Pastikan `/mini-app`, `/mini-api/*`, dan WebSocket `/agent` diteruskan ke Controller. Tidak perlu webhook Telegram. File screenshot dibaca melalui API yang memerlukan autentikasi, bukan URL file publik.
+Reverse proxy HTTPS tetap menuju `127.0.0.1:4002`. Pastikan `/mini-app`, `/mini-api/*`, serta kedua WebSocket `/agent` dan `/mini-api/terminal` diteruskan ke Controller dengan dukungan HTTP Upgrade. Tidak perlu webhook Telegram. File screenshot dibaca melalui API yang memerlukan autentikasi, bukan URL file publik.
 
 ## 2. Perbarui Windows Agent
 
@@ -69,11 +69,11 @@ Workspace berasal dari root project yang sudah terdaftar di registry Agent. Tida
 
 ## 3. Buka di Telegram
 
-Setelah Controller hidup kembali, menu **Open Kids** dipasang hanya pada private chat owner. Buka menu tersebut, pilih workspace, lalu **Percakapan baru**. Login Telegram ditolak untuk owner lain, signature salah, atau initData yang berumur lebih dari 5 menit. Token browser berlaku 1 jam dan disimpan di memori halaman; jika kedaluwarsa atau Controller restart, tutup lalu buka kembali dari Telegram.
+Setelah Controller hidup kembali, menu **Open Kids** dipasang hanya pada private chat owner. Buka menu tersebut untuk melihat pemilih project. Pilih project mana pun, termasuk project kedua: aplikasi melanjutkan sesi terakhir project itu atau membuat satu sesi baru bila belum ada. Dropdown project juga benar-benar mengganti workspace aktif. **Percakapan baru** membuat sesi terpisah pada project yang sedang dipilih. Login Telegram ditolak untuk owner lain, signature salah, atau initData yang berumur lebih dari 5 menit. Token browser berlaku 1 jam dan disimpan di memori halaman; jika kedaluwarsa atau Controller restart, tutup lalu buka kembali dari Telegram.
 
 Mode **Diskusi** memakai sandbox read-only. Mode **Coding** memberi workspace write dan meneruskan permintaan approval native yang didukung ke UI. Izin terkelola Codex tetap berlaku. Eskalasi dari mode diskusi ditolak. Raw reasoning tidak diteruskan; UI menampilkan pesan, aktivitas, ringkasan reasoning yang memang diekspos Codex, output command, dan diff.
 
-Terminal menjalankan PowerShell sebagai user Agent. Terminal dan turn Codex tidak boleh menguasai workspace yang sama bersamaan. Tutup terminal sebelum meminta Codex melakukan pekerjaan baru. Ini terminal manusia langsung; tidak melewati perintah script terdaftar atau intent LLM bot lama.
+Terminal menjalankan PowerShell sebagai user Agent. Diskusi read-only pada sesi yang sama dapat berlangsung sambil terminal hidup. Coding yang menulis file tetap ditolak bila workspace sedang dikuasai terminal; akhiri terminal dahulu sebelum memulai coding. Ini terminal manusia langsung; tidak melewati perintah script terdaftar atau intent LLM bot lama. Membuka tab Terminal langsung menyambungkan PTY yang sudah hidup atau membuatnya sekali di root project. Tidak perlu tombol Buka terminal atau `cd` untuk berpindah project. Berpindah project atau menutup tampilan tidak mematikan proses terminal lama.
 
 ## 4. Preview lokal + ngrok, tetap memakai bot/VPS sekarang
 
@@ -123,7 +123,7 @@ Gunakan workspace Git percobaan untuk coding/commit; jangan uji perubahan pertam
 2. **Kontinuitas:** lanjutkan “bagian mana yang perlu diperiksa berikutnya?” tanpa memilih project ulang. Thread Codex tetap sama.
 3. **Coding minor:** pilih Coding, minta perubahan kecil pada file percobaan dan `node --check`. Periksa diff dan output pengujian asli. Approval native yang muncul dapat disetujui sekali atau ditolak.
 4. **Reconnect:** tutup Mini App di tengah pekerjaan, buka kembali sesi yang sama. Event tersimpan diputar kembali untuk tampilan; turn tidak dikirim ulang. Restart Agent menandai sesi interrupted. **Buka kembali** adalah tindakan eksplisit untuk resume thread dan membersihkan App Server lama yang identitas prosesnya masih terverifikasi; turn/keystroke lama tidak diulang.
-5. **Terminal:** saat Codex idle, buka Terminal, jalankan `Get-Location` dan `node --version`. Coba input, resize, Ctrl+C, tutup. Pastikan turn baru ditolak saat terminal masih terbuka.
+5. **Terminal:** pilih project kedua dan ketuk Terminal; shell otomatis terbuka di root project itu. Jalankan `Get-Location` dan `node --version`. Uji Ctrl+C, Ctrl lalu huruf, Esc, Tab, arah, dan paste. Berpindah ke project pertama harus membuka terminal terpisah; kembali tidak membuat PTY tambahan. Uji Chat read-only saat terminal hidup, serta penolakan Coding sampai terminal diakhiri. Pada mobile, terminal mengisi layar dan menyesuaikan ukuran ketika keyboard atau rotasi mengubah viewport. Fullscreen native digunakan bila Telegram mendukungnya.
 6. **Gambar:** dalam Coding, minta Codex memakai browser testing yang tersedia di RDP dan menyimpan PNG/JPEG di directory artifact yang diberikan dalam context turn. Klik **Hasil preview**, lalu buka/download gambar. Browser/Puppeteer tetap memerlukan dependency serta akses browser yang sesuai di RDP; fitur ini tidak otomatis memasang browser.
 7. **Commit:** klik Git changes → Prepare Commit dengan form kosong. Codex mengusulkan file serta pesan secara read-only. Atau isi file/pesan sendiri untuk review terarah. Review diff, file, branch dan HEAD, lalu Setujui Commit. Hasil terverifikasi berdasarkan Git sesungguhnya, bukan kalimat model.
 8. **Push:** Review Push menunjukkan remote/URL, branch dan HEAD. Setelah disetujui, Codex melakukan push tanpa force. Receipt mengecek remote HEAD menggunakan `git ls-remote`. Windows Git tetap memerlukan identitas commit serta akses SSH/credential remote yang valid. Pengujian otomatis memakai repository temp; tidak push ke repository produksi.
@@ -132,11 +132,14 @@ Gunakan workspace Git percobaan untuk coding/commit; jangan uji perubahan pertam
 ## Penyimpanan dan batas awal
 
 - Maksimal 4 App Server hidup dan 20 sesi tersimpan per Agent; gunakan kembali sesi lama. Tutup sesi aktif yang tidak digunakan agar tidak menahan pergantian akun/investigasi bot lama.
-- Event transport terpotong di bawah batas WebSocket 16 KiB, memiliki sequence dan ack setelah tersimpan. Agent menyimpan outbox di SQLite; Controller menyimpan event terenkripsi di MySQL. Koneksi putus tidak memicu retry efek otomatis.
+- Chat/event transport terpotong di bawah batas WebSocket 16 KiB, memiliki sequence dan ack setelah tersimpan. Agent menyimpan outbox di SQLite; Controller menyimpan event terenkripsi di MySQL. Koneksi putus tidak memicu retry efek otomatis.
 - Screenshot PNG/JPEG maksimum 750.000 byte, maksimum 12 file per pengambilan. Controller menyimpan file terenkripsi privat dan metadata MySQL; endpoint kedaluwarsa setelah 7 hari, cleanup berjalan setiap jam. Payload gambar di packet journal diganti metadata setelah file tersimpan. Conversation/event source lain disimpan sampai kebijakan backup/retensi operator diterapkan.
 - SQLite Agent dan Codex home mengandung konteks privat. Lindungi directory persistent serta backupnya. Jangan letakkan `MINI_APP_DATA_DIR` di folder website publik.
 - Request tidak memperoleh respons berarti hasil belum pasti. UI meminta pemeriksaan/recovery; jangan mengirim ulang command mutasi secara membabi buta. Agent restart tidak memulihkan terminal interaktif atau approval lama secara otomatis.
-- xterm.js dipin ke 6.0.0 melalui jsDelivr. Bila CDN tidak tersedia, output dan input baris tetap tersedia sebagai fallback; dukungan terminal penuh memerlukan bundle tersebut. Tidak ada package native tambahan yang harus dibangun di Windows.
+- xterm.js 6.0.0 dan addon-fit 0.11.0 disajikan dari dependency aplikasi sendiri melalui `/mini-app/vendor/*`. Tidak memerlukan CDN atau build addon native Windows. Jalankan `pnpm install --frozen-lockfile` setelah pembaruan source.
+- Input/output terminal menggunakan WebSocket browser yang diautentikasi lewat frame pertama, lalu koneksi Agent yang sudah ada. Token tidak ditaruh di URL. Tidak ada polling 700 ms, interval flush 250 ms, atau pencatatan database per karakter pada jalur ini. Input digabung singkat, diberi sequence per koneksi dan tidak diulang setelah putus. Output terbaru disimpan terbatas 128 KiB di memori Agent untuk reattach; ini bukan rekaman terminal permanen.
+- Browser terputus tidak menghentikan PTY. Reconnect hanya attach kembali, tanpa mengirim ulang ketikan atau command. Jika input terakhir belum terkonfirmasi, periksa prompt/output sebelum mengulang. Agent restart tetap memerlukan recovery sesi; sesi tidak boleh diam-diam berpindah root.
+- Bila muncul `TERMINAL_AGENT_UPGRADE_OR_OFFLINE`, update source, install, build, dan restart Agent. Registrasi Agent baru harus menyertakan `mini.terminal`; flag yang sudah ada tetap digunakan, tanpa credential atau migrasi database tambahan.
 
 ## Validasi pengembang
 
@@ -144,7 +147,25 @@ Gunakan workspace Git percobaan untuk coding/commit; jangan uji perubahan pertam
 pnpm typecheck
 pnpm test:unit
 pnpm build
+pnpm exec playwright install chromium
+pnpm test:mini-ui
 RUN_MYSQL_TESTS=1 pnpm exec vitest run tests/mysql.integration.test.ts
 ```
 
 Jalankan integration MySQL hanya pada database pengembangan. `mini:check`, MySQL nyata, browser visual, koneksi ngrok, serta uji Windows adalah validasi runtime terpisah dari unit test. Keberhasilan unit test tidak membuktikan semua layanan eksternal tersebut sudah terhubung.
+
+Pengujian browser mobile/desktop memakai backend dan WebSocket mock, tidak menyentuh RDP atau memanggil model. Uji Windows dan jaringan ngrok tetap diperlukan untuk mengukur latensi sebenarnya.
+
+Pada uji MySQL ditemukan pembacaan nested JSON mengubah urutan properti payload approval lama. Store sekarang menormalisasi payload dengan schema yang sama saat menulis dan membaca, sehingga approval tidak keliru dibatalkan setelah round trip database. Tidak ada perubahan kebijakan approval.
+
+## Pengujian langsung Controller lokal lewat ngrok
+
+Untuk mode yang sedang Dad gunakan, ngrok mengarah ke Controller lokal port 3000. Konfigurasi privat `.env.mini-local` memisahkan pengujian dari `.env` utama: Mini App dan tasks aktif, Telegram polling/voice/agent loop nonaktif. Dengan demikian bot VPS tetap menjadi satu-satunya poller.
+
+```sh
+ENV_FILE="$PWD/.env.mini-local" node --import tsx apps/controller/src/index.ts
+```
+
+Tunnel yang sudah hidup tetap digunakan. Agent RDP diarahkan ke `wss://URL-NGROK/agent`, sementara menu owner menunjuk `https://URL-NGROK/mini-app`. Setelah update source Agent, jalankan install/build dan restart; tutup lalu buka ulang Mini App karena restart Controller mengganti token browser. Jangan menjalankan Controller lokal kedua pada port yang sama.
+
+Controller harus diperbarui sebelum Agent yang mengiklankan capability baru. Jika kembali ke VPS yang belum diperbarui, nonaktifkan dulu `REMOTE_CODEX_ENABLED` dan `REMOTE_TERMINAL_ENABLED` di Agent supaya handshake compatible; untuk memakai Mini App di VPS, perbarui backend VPS terlebih dahulu.
