@@ -1,11 +1,11 @@
 import { createCipheriv,createDecipheriv,randomBytes,createHash } from 'node:crypto';
 import type { Pool,RowDataPacket } from 'mysql2/promise';
 import type { MiniPacket,MiniCommand } from '@remote/protocol';
-export type MiniSession={id:string;projectId:string;createdAt:number;updatedAt:number;cursor:number};
+export type MiniSession={id:string;projectId:string;agentId?:string;createdAt:number;updatedAt:number;cursor:number};
 export interface MiniStore {
   sessions():Promise<MiniSession[]>;
   session(id:string):Promise<MiniSession|undefined>;
-  create(id:string,projectId:string):Promise<void>;
+  create(id:string,projectId:string,agentId?:string):Promise<void>;
   command(command:MiniCommand):Promise<{fresh:boolean;status:string}>;
   commandStatus(id:string,status:string):Promise<void>;
   packet(packet:MiniPacket):Promise<number>;
@@ -21,10 +21,10 @@ export class MiniCipher {
 export class MySqlMiniStore implements MiniStore {
   readonly cipher:MiniCipher;
   constructor(readonly pool:Pool,private readonly actor:string,private readonly agent:string,key:string){this.cipher=new MiniCipher(key);}
-  async sessions():Promise<MiniSession[]>{const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_mini_sessions WHERE actor_id=? AND agent_id=? ORDER BY updated_at DESC LIMIT 20',[this.actor,this.agent]);return rows.map(row=>this.decode(row));}
-  private decode(row:RowDataPacket):MiniSession{return{id:row.id,projectId:row.project_id,createdAt:Number(row.created_at),updatedAt:Number(row.updated_at),cursor:Number(row.cursor_sequence)};}
-  async session(id:string):Promise<MiniSession|undefined>{const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_mini_sessions WHERE id=? AND actor_id=? AND agent_id=?',[id,this.actor,this.agent]);return rows[0]?this.decode(rows[0]):undefined;}
-  async create(id:string,projectId:string):Promise<void>{if((await this.sessions()).length>=20)throw new Error('SESSION_LIMIT');await this.pool.execute('INSERT INTO raa_mini_sessions(id,actor_id,agent_id,project_id,created_at,updated_at) VALUES(?,?,?,?,?,?)',[id,this.actor,this.agent,projectId,Date.now(),Date.now()]);}
+  async sessions():Promise<MiniSession[]>{const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_mini_sessions WHERE actor_id=? ORDER BY updated_at DESC LIMIT 80',[this.actor]);return rows.map(row=>this.decode(row));}
+  private decode(row:RowDataPacket):MiniSession{return{id:row.id,projectId:row.project_id,agentId:row.agent_id,createdAt:Number(row.created_at),updatedAt:Number(row.updated_at),cursor:Number(row.cursor_sequence)};}
+  async session(id:string):Promise<MiniSession|undefined>{const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_mini_sessions WHERE id=? AND actor_id=?',[id,this.actor]);return rows[0]?this.decode(rows[0]):undefined;}
+  async create(id:string,projectId:string,agentId=this.agent):Promise<void>{if((await this.sessions()).length>=80)throw new Error('SESSION_LIMIT');await this.pool.execute('INSERT INTO raa_mini_sessions(id,actor_id,agent_id,project_id,created_at,updated_at) VALUES(?,?,?,?,?,?)',[id,this.actor,agentId,projectId,Date.now(),Date.now()]);}
   async command(command:MiniCommand):Promise<{fresh:boolean;status:string}>{
     const fingerprint=createHash('sha256').update(JSON.stringify(command)).digest('hex');
     const [result]=await this.pool.execute<any>("INSERT IGNORE INTO raa_mini_commands(id,session_id,fingerprint,action,status,created_at) VALUES(?,?,?,?,'dispatching',?)",[command.id,command.sessionId,fingerprint,command.action,Date.now()]);

@@ -22,11 +22,11 @@ export class MiniTerminal {
  private readonly viewers=new Map<string,Viewer>();
  private readonly timer:ReturnType<typeof setInterval>;
  constructor(private readonly store:MiniStore,private readonly tokens:MiniTokens,private readonly origins:Set<string>,private readonly actor:string,
-  private readonly ready:()=>boolean,private readonly dispatch:(request:TerminalRequest)=>boolean,private readonly diagnostic:(event:Record<string,unknown>)=>void=()=>{}){
+  private readonly ready:(agentId?:string)=>boolean,private readonly dispatch:(request:TerminalRequest,agentId?:string)=>boolean,private readonly diagnostic:(event:Record<string,unknown>)=>void=()=>{},private readonly defaultAgentId?:string){
   this.timer=setInterval(()=>{
    for(const[id,viewer]of this.viewers){
     if(!this.tokens.valid(viewer.token)||Date.now()-viewer.lastPong>45000){viewer.ws.close(4401,'Session expired');continue;}
-    if(!this.ready()||!this.send(id,'keepalive')){viewer.ws.close(1012,'Agent disconnected');continue;}
+    if(!this.ready(viewer.session.agentId)||!this.send(id,'keepalive')){viewer.ws.close(1012,'Agent disconnected');continue;}
     viewer.ws.ping();
    }
   },15000);this.timer.unref();
@@ -51,7 +51,7 @@ export class MiniTerminal {
     void this.store.session(auth.data.sessionId).then(session=>{
      if(ws.readyState!==WebSocket.OPEN)return;
      if(!session||!this.tokens.valid(auth.data.token)){ws.close(4403,'Unknown session');return;}
-     if(!this.ready()){ws.send(JSON.stringify({type:'error',code:'TERMINAL_AGENT_UPGRADE_OR_OFFLINE'}));ws.close(1012,'Agent unavailable');return;}
+     if(!this.ready(session.agentId)){ws.send(JSON.stringify({type:'error',code:'TERMINAL_AGENT_UPGRADE_OR_OFFLINE'}));ws.close(1012,'Agent unavailable');return;}
      clearTimeout(timeout);
      const sender=new StreamSender(()=>ws,fault=>{
        const viewer=this.viewers.get(id);const code=fault.reason==='QUEUE_FULL'?'TERMINAL_OUTPUT_QUEUE_FULL':fault.reason==='SEND_STALLED'&&viewer?.flowControl&&viewer.inflightBytes>0&&ws.bufferedAmount<65536?'TERMINAL_RENDER_ACK_TIMEOUT':'TERMINAL_BROWSER_'+fault.reason;
@@ -80,10 +80,10 @@ export class MiniTerminal {
  private send(id:string,action:TerminalRequest['action'],extra:object={}):boolean{
   const viewer=this.viewers.get(id);if(!viewer)return false;
   const {type,...fields}=extra as Record<string,unknown>;
-  return this.dispatch({...fields,connectionId:id,sessionId:viewer.session.id,projectId:viewer.session.projectId,actorId:this.actor,expiresAt:Date.now()+30000,action}as TerminalRequest);
+  return this.dispatch({...fields,connectionId:id,sessionId:viewer.session.id,projectId:viewer.session.projectId,actorId:this.actor,expiresAt:Date.now()+30000,action}as TerminalRequest,viewer.session.agentId);
  }
- frame(frame:TerminalFrame):void{
-  const viewer=this.viewers.get(frame.connectionId);if(!viewer||viewer.session.id!==frame.sessionId)return;
+ frame(frame:TerminalFrame,agentId?:string):void{
+  const viewer=this.viewers.get(frame.connectionId);if(!viewer||viewer.session.id!==frame.sessionId||(agentId&&(viewer.session.agentId??this.defaultAgentId)&&(viewer.session.agentId??this.defaultAgentId)!==agentId))return;
   if(!this.tokens.valid(viewer.token)){viewer.ws.close(4401,'Session expired');return;}
   if(viewer.ws.readyState!==WebSocket.OPEN)return;
   const output=frame.type==='output'&&viewer.flowControl,bytes=frame.type==='output'?Buffer.from(frame.data,'base64').length:0,sequence=output?++viewer.outputSequence:0;
@@ -101,7 +101,7 @@ export class MiniTerminal {
     try{if(viewer.ws.readyState===WebSocket.OPEN)viewer.ws.send(JSON.stringify({type:'error',code:'TERMINAL_RENDER_ACK_TIMEOUT'}));}catch{/* Already disconnected. */}viewer.ws.close(1013,'Render acknowledgement timeout');
   },15000);viewer.renderTimer.unref?.();
  }
- disconnect():void{for(const viewer of this.viewers.values())viewer.ws.close(1012,'Agent disconnected');}
+ disconnect(agentId?:string):void{for(const viewer of this.viewers.values())if(!agentId||(viewer.session.agentId??this.defaultAgentId)===agentId)viewer.ws.close(1012,'Agent disconnected');}
  drain():void{for(const ws of this.wss.clients)ws.terminate();}
  async close():Promise<void>{clearInterval(this.timer);for(const viewer of this.viewers.values()){clearTimeout(viewer.renderTimer);viewer.sender.stop();}for(const ws of this.wss.clients)ws.terminate();await new Promise<void>(resolve=>this.wss.close(()=>resolve()));}
 }

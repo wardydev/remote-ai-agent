@@ -13,6 +13,7 @@ export const controllerConfigSchema = z.object({
   CONTROLLER_HOST: z.string().default('127.0.0.1'),
   CONTROLLER_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   AGENT_ID: agentIdSchema,
+  AGENT_CREDENTIALS: z.string().default('{}').superRefine((value,ctx)=>{try{const rows=z.record(agentIdSchema,agentTokenSchema).parse(JSON.parse(value));if(Object.keys(rows).length>16)throw new Error();}catch{ctx.addIssue({code:"custom",message:"JSON map of additional agent IDs to unique tokens required"});}}),
   AGENT_TOKEN: agentTokenSchema,
   TELEGRAM_ENABLED: z.enum(['true', 'false']).default('false'),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
@@ -44,6 +45,7 @@ export const controllerConfigSchema = z.object({
   }, 'Valid IANA timezone required'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 }).superRefine((config, ctx) => {
+  try { const extra=JSON.parse(config.AGENT_CREDENTIALS) as Record<string,string>;if(config.AGENT_ID in extra||new Set([config.AGENT_TOKEN,...Object.values(extra)]).size!==1+Object.keys(extra).length)ctx.addIssue({code:'custom',path:['AGENT_CREDENTIALS'],message:'Unique agent IDs and tokens required'}); }catch{/* Field validation reports invalid JSON. */}
   if(config.MINI_APP_ENABLED==='true'&&(config.TASKS_ENABLED!=='true'||!config.MINI_APP_DATA_KEY||!config.MINI_APP_DATA_DIR||!config.TELEGRAM_BOT_TOKEN||!config.TELEGRAM_OWNER_ID))ctx.addIssue({code:'custom',path:['MINI_APP_ENABLED'],message:'Persistent tasks, Telegram owner/token and private data directory/key required'});
   if(config.AGENT_LOOP_FALLBACK_ENABLED==='true'&&(config.AGENT_LOOP_ENABLED==='false'||(config.AGENT_LOOP_ENABLED==='auto'&&config.DEEPINFRA_INTENT_ENABLED!=='true')||!config.DEEPINFRA_API_KEY||config.TASKS_ENABLED!=='true'))ctx.addIssue({code:'custom',path:['AGENT_LOOP_FALLBACK_ENABLED'],message:'Active loop, tasks and key required'});
   if(config.AGENT_LOOP_FALLBACK_ENABLED==='true'&&config.AGENT_LOOP_FALLBACK_MODEL===config.DEEPINFRA_INTENT_MODEL)ctx.addIssue({code:'custom',path:['AGENT_LOOP_FALLBACK_MODEL'],message:'Fallback must differ from primary'});

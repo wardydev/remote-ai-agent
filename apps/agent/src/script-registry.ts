@@ -118,6 +118,15 @@ export class ScriptRegistry {
     const { name,aliases,enabled,runtime,entrypoint,managedByDashboard,...execution } = script;
     return createHash('sha256').update(JSON.stringify(execution)).digest('hex');
   }
+  registerProject(input:{id:string;name:string;path:string}):void {
+    if(this.projects.has(input.id))throw new Error('PROJECT_EXISTS');
+    const disk=new ScriptRegistry(this.file);if(disk.snapshot.configRevision!==this.snapshot.configRevision)throw new Error('REGISTRY_CHANGED');
+    const next=structuredClone(this.config);next.configRevision++;next.projects.push({...input,takeoverConfirmed:true,scripts:[],serviceTests:[],analysis:{enabled:true,sourceFiles:[],timeoutMs:90000}});
+    const candidate=new ScriptRegistry(this.file,next),temporary=this.file+'.'+Date.now()+'.tmp';
+    try{writeFileSync(temporary,JSON.stringify(next,null,2)+'\n',{flag:'wx',mode:0o600,flush:true});renameSync(temporary,this.file);}catch(error){try{unlinkSync(temporary);}catch{}throw error;}
+    this.config=candidate.config;this.snapshot=candidate.snapshot;this.projects.clear();this.scripts.clear();
+    for(const[id,p]of candidate.projects)this.projects.set(id,p);for(const[id,s]of candidate.scripts)this.scripts.set(id,s);
+  }
   lastChangeId(): string | undefined { return this.config.lastChangeId; }
   apply(change: RegistryChange,isStopped: (key: string) => boolean): RegistryChangeResult {
     const result = (status: RegistryChangeResult['status'],code: RegistryChangeResult['code']): RegistryChangeResult => ({ id: change.id,status,code,configRevision: this.snapshot.configRevision });

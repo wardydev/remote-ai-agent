@@ -5,6 +5,12 @@ import { codexExecutionConfigSchema } from './codex-execution.js';
 
 export const agentConfigSchema = z.object({
   ...codexExecutionConfigSchema.shape,
+  REMOTE_MAX_LIVE_SESSIONS:z.coerce.number().int().min(1).max(4).default(4),
+  WORKSPACE_MANAGEMENT_ENABLED:z.enum(['true','false']).default('false'),
+  WORKSPACE_ROOT:z.string().refine(path.isAbsolute).optional(),
+  WORKSPACE_ALLOWED_ROOTS:z.string().default('[]').refine(v=>{try{const a=JSON.parse(v);return Array.isArray(a)&&a.length<=16&&a.every(x=>typeof x==='string'&&path.isAbsolute(x));}catch{return false;}},'JSON array of absolute registration roots required'),
+  CLOUDPANEL_ENABLED:z.enum(['true','false']).default('false'),
+  CLOUDPANEL_EXECUTABLE:z.string().refine(path.isAbsolute).default('/usr/bin/clpctl'),
   REMOTE_CODEX_ENABLED: z.enum(['true','false']).default('false'),
   REMOTE_TERMINAL_ENABLED: z.enum(['true','false']).default('false'),
   AGENT_ID: agentIdSchema,
@@ -23,6 +29,8 @@ export const agentConfigSchema = z.object({
   SCRIPT_REGISTRY_FILE: z.string().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 }).superRefine((value, ctx) => {
+  if(value.WORKSPACE_MANAGEMENT_ENABLED==='true'&&(!value.WORKSPACE_ROOT||value.REMOTE_CODEX_ENABLED!=='true'))ctx.addIssue({code:'custom',path:['WORKSPACE_MANAGEMENT_ENABLED'],message:'Private workspace root and remote Codex required'});
+  if(value.CLOUDPANEL_ENABLED==='true'&&value.WORKSPACE_MANAGEMENT_ENABLED!=='true')ctx.addIssue({code:'custom',path:['CLOUDPANEL_ENABLED'],message:'Workspace management required'});
   if(value.REMOTE_CODEX_ENABLED==='true'&&(value.CODEX_AUTH_ENABLED!=='true'||value.SCRIPT_CONTROL_ENABLED!=='true'))ctx.addIssue({code:'custom',path:['REMOTE_CODEX_ENABLED'],message:'Persistent runtime and coordinated Codex login required'});
   if((value.ONE_SHOT_ENABLED==='true'||value.CODING_ENABLED==='true'||value.SERVICE_TESTING_ENABLED==='true')&&value.SCRIPT_CONTROL_ENABLED!=='true')ctx.addIssue({code:'custom',path:['SCRIPT_CONTROL_ENABLED'],message:'Workflow requires persistent script runtime'});
   if(value.CODING_ENABLED==='true'&&value.CODEX_AUTH_ENABLED!=='true')ctx.addIssue({code:'custom',path:['CODING_ENABLED'],message:'Coding requires coordinated Codex authentication'});

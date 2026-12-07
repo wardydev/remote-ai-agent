@@ -36,7 +36,7 @@ export class CredentialVault {
   private async perform(raw:CredentialRequest):Promise<CredentialResult>{
     const request=credentialRequestSchema.parse(raw);await this.initialize();
     if(request.action==='put'){
-      if(!request.cookie||!request.origin||!request.credentialId||!request.expiresAt||Date.parse(request.expiresAt)<=Date.now()||Date.parse(request.expiresAt)>Date.now()+86400000)throw new Error('INVALID_CREDENTIAL');
+      if(!request.cookie||!request.origin||!request.credentialId||!request.expiresAt||Date.parse(request.expiresAt)<=Date.now()||Date.parse(request.expiresAt)>Date.now()+30*86400000)throw new Error('INVALID_CREDENTIAL');
       const names=readdirSync(this.directory).filter(name=>name.endsWith('.json'));if(!existsSync(this.file(request.projectId,request.credentialId))&&(names.length>=100||names.filter(name=>{try{return JSON.parse(readFileSync(path.join(this.directory,name),'utf8')).metadata?.projectId===request.projectId;}catch{return false;}}).length>=20))throw new Error('VAULT_LIMIT');
       const metadata=credentialMetadataSchema.parse({id:request.credentialId,projectId:request.projectId,version:randomUUID(),origin:request.origin,expiresAt:request.expiresAt});
       const iv=randomBytes(12);const cipher=createCipheriv('aes-256-gcm',this.key!,iv);cipher.setAAD(Buffer.from(JSON.stringify(metadata)));

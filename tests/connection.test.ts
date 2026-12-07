@@ -1,3 +1,6 @@
+import {mkdtemp,mkdir,writeFile,rm,realpath} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { randomUUID,createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -33,6 +36,26 @@ function register(ws: WebSocket, agentId = 'rdp-01', scripts = false) {
 }
 
 describe('real Controller WebSocket handshake', () => {
+  it('registers a workspace through the actual Agent transport and republishes the registry',async()=>{
+    const dir=await realpath(await mkdtemp(path.join(os.tmpdir(),'arkad-agent-workspace-'))),root=path.join(dir,'workspaces'),existing=path.join(root,'existing'),data=path.join(dir,'private'),registryFile=path.join(dir,'registry.json');await mkdir(existing,{recursive:true});await mkdir(data);await writeFile(registryFile,JSON.stringify({configRevision:1,allowedExecutables:[process.execPath],projects:[{id:'manager',name:'Manager',path:root,scripts:[]}]}));cleanup.push(()=>rm(dir,{recursive:true,force:true}));
+    const registries=new Map<string,any>(),taskStore={recover:vi.fn(async()=>{}),uncertain:vi.fn(async()=>[]),claim:vi.fn(async()=>undefined),heartbeat:vi.fn(async()=>{}),registry:vi.fn(async(id:string,value:any)=>{registries.set(id,value);}),scripts:vi.fn(async(id:string)=>registries.get(id))};
+    const bot='1000:test-token',origin='https://mini.example.test',cfg=controllerConfigSchema.parse({AGENT_ID:'rdp-01',AGENT_TOKEN:token,AGENT_CREDENTIALS:JSON.stringify({'vps-01':'b'.repeat(64)}),LOG_LEVEL:'silent',TELEGRAM_OWNER_ID:'123',TELEGRAM_BOT_TOKEN:bot,MINI_APP_URL:origin+'/mini-app',MINI_APP_ENABLED:'true',TASKS_ENABLED:'true',MINI_APP_DATA_KEY:'ab'.repeat(32),MINI_APP_DATA_DIR:path.join(dir,'controller')});
+    const controller=createController(cfg,taskStore as unknown as TaskStore,{}as MiniStore);cleanup.push(()=>controller.app.close());const address=await controller.app.listen({host:'127.0.0.1',port:0});
+    const agent=startAgent(agentConfigSchema.parse({AGENT_ID:'vps-01',AGENT_TOKEN:'b'.repeat(64),CONTROLLER_URL:address.replace('http:','ws:')+'/agent',LOG_LEVEL:'silent',SCRIPT_CONTROL_ENABLED:'true',AGENT_DATA_DIR:data,SCRIPT_REGISTRY_FILE:registryFile,REMOTE_CODEX_ENABLED:'true',CODEX_AUTH_ENABLED:'true',CODEX_USAGE_ENABLED:'false',WORKSPACE_MANAGEMENT_ENABLED:'true',WORKSPACE_ROOT:root}));cleanup.push(()=>agent.stop());
+    await vi.waitFor(()=>expect(registries.has('vps-01')).toBe(true));
+    const fields=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123})});fields.set('hash',createHmac('sha256',createHmac('sha256','WebAppData').update(bot).digest()).update([...fields].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${k}=${v}`).join('\n')).digest('hex'));
+    const auth=await controller.app.inject({method:'POST',url:'/mini-api/auth',headers:{origin},payload:{initData:fields.toString()}}),headers={origin,authorization:'Bearer '+auth.json().token};
+    const plan=await controller.app.inject({method:'POST',url:'/mini-api/workspace',headers,payload:{agentId:'vps-01',operation:{action:'project.plan',project:{id:'existing',name:'Existing',source:'folder',location:existing}}}});expect(plan.json()).toMatchObject({ok:true});expect(registries.get('vps-01').projects).toHaveLength(1);
+    const apply=await controller.app.inject({method:'POST',url:'/mini-api/workspace',headers,payload:{agentId:'vps-01',operation:{action:'project.apply',reviewId:plan.json().data.reviewId}}});expect(apply.json()).toMatchObject({ok:true,data:{projectId:'existing',codeReady:true,runtimeReady:false}});await vi.waitFor(()=>expect(registries.get('vps-01').projects.some((p:any)=>p.id==='existing')).toBe(true));
+    const profile={id:'admin',name:'Admin',origin:'https://backend.example.test',entryPath:'/',purpose:'Service IDs',credentialId:'admin-cookie',expiresAt:new Date(Date.now()+3600000).toISOString()};const saved=await controller.app.inject({method:'POST',url:'/mini-api/workspace',headers,payload:{agentId:'vps-01',operation:{action:'backend.put',projectId:'existing',profile,cookie:'session=synthetic-private-cookie'}}});expect(saved.json()).toMatchObject({ok:true});expect(saved.body).not.toContain('synthetic-private-cookie');
+  });
+  it('authenticates two Agents independently and disconnecting one preserves the other',async()=>{
+    const c=createController(controllerConfigSchema.parse({AGENT_ID:'rdp-01',AGENT_TOKEN:token,AGENT_CREDENTIALS:JSON.stringify({'vps-01':'b'.repeat(64)}),LOG_LEVEL:'silent'}));cleanup.push(()=>c.app.close());const address=await c.app.listen({host:'127.0.0.1',port:0}),url=address.replace('http:','ws:')+'/agent';
+    const first=connect(url);await once(first,'open');let ack=once(first,'message');register(first);await ack;
+    const second=new WebSocket(url,{headers:{authorization:'Bearer '+'b'.repeat(64),'x-agent-id':'vps-01'}});cleanup.push(()=>second.terminate());await once(second,'open');ack=once(second,'message');register(second,'vps-01');await ack;await vi.waitFor(()=>expect(c.registry.list().filter(a=>a.online)).toHaveLength(2));
+    first.close();await once(first,'close');await vi.waitFor(()=>expect(c.registry.list().find(a=>a.id==='rdp-01')?.online).toBe(false));expect(c.registry.list().find(a=>a.id==='vps-01')?.online).toBe(true);expect(second.readyState).toBe(WebSocket.OPEN);
+    const wrong=new WebSocket(url,{headers:{authorization:'Bearer '+token,'x-agent-id':'vps-01'}});wrong.on('error',()=>{});await new Promise<void>(resolve=>wrong.once('unexpected-response',(_req,response)=>{expect(response.statusCode).toBe(401);response.resume();resolve();}));wrong.terminate();
+  });
   it('closes an HTTP server with an upgraded Agent still connected',async()=>{
     const controller=await fixture(),ws=connect(controller.url);await once(ws,'open');const ack=once(ws,'message');register(ws);await ack;
     let timer:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([controller.app.close(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('UPGRADED_SOCKET_SHUTDOWN_HUNG')),2000);})]);}finally{clearTimeout(timer);}

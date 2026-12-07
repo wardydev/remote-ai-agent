@@ -47,6 +47,11 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
       await pool.execute('DELETE FROM raa_agents WHERE id=?',[agentId]);
     } finally { await pool.end(); }
   });
+  it('keeps sessions with identical project IDs bound to their own Agent',async()=>{
+    const mini=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32)),first=randomUUID(),second=randomUUID(),other=agentId+'-other';
+    try{await mini.create(first,'same',agentId);await mini.create(second,'same',other);const restarted=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32));expect((await restarted.session(first))?.agentId).toBe(agentId);expect((await restarted.session(second))?.agentId).toBe(other);expect((await restarted.sessions()).filter(s=>s.id===first||s.id===second)).toHaveLength(2);expect(await new MySqlMiniStore(pool,'999',agentId,'ab'.repeat(32)).session(second)).toBeUndefined();}
+    finally{await pool.execute('DELETE FROM raa_mini_sessions WHERE id IN (?,?)',[first,second]);}
+  });
   it('persists encrypted Mini App packets with contiguous acks and command deduplication',async()=>{
     const mini=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32)),id=randomUUID();await mini.create(id,'poc');
     const command={id:randomUUID(),sessionId:id,projectId:'poc',actorId:actor,expiresAt:Date.now()+60000,action:'open' as const};

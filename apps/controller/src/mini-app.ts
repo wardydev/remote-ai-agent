@@ -1,3 +1,6 @@
+import type {CodexAuthService} from './codex-auth-service.js';
+import {workspaceActionSchema} from '@remote/protocol';
+import type {WorkspaceService} from './workspace-service.js';
 import{miniAssets}from'./mini-assets.js';
 import {MiniTerminal}from'./mini-terminal.js';
 import type { FastifyInstance } from 'fastify';
@@ -17,11 +20,11 @@ export function miniOrigins(config:ControllerConfig):Set<string> {
   for(const value of values){const u=new URL(value);if(u.origin!==value||u.username||u.password||(u.protocol!=='https:'&&!['localhost','127.0.0.1'].includes(u.hostname)))throw new Error('INVALID_MINI_ORIGIN');}
   return new Set(values);
 }
-export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store:MiniStore,tasks:TaskStore,registry:AgentRegistry,send:(id:string,event:object)=>boolean) {
+export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store:MiniStore,tasks:TaskStore,registry:AgentRegistry,send:(id:string,event:object)=>boolean,workspaces?:WorkspaceService,authServices=new Map<string,CodexAuthService>()) {
   const tokens=new MiniTokens(),origins=miniOrigins(config),attempts=new Map<string,{at:number;count:number}>();
-  const online=()=>registry.list().some(agent=>agent.id===config.AGENT_ID&&agent.online&&agent.capabilities?.includes('mini.remote'));
-  const envelope=(type:string,payload:unknown)=>({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type,payload});
-  const terminal=new MiniTerminal(store,tokens,origins,config.TELEGRAM_OWNER_ID!,()=>registry.list().some(agent=>agent.id===config.AGENT_ID&&agent.online&&agent.capabilities?.includes('mini.terminal')),payload=>send(config.AGENT_ID,envelope('mini.terminal.request',payload)),event=>app.log.warn(event,'Terminal flow control fault; content omitted'));
+  const online=(id=config.AGENT_ID)=>registry.list().some(agent=>agent.id===id&&agent.online&&agent.capabilities?.includes('mini.remote'));
+  const envelope=(type:string,payload:unknown,agentId=config.AGENT_ID)=>({version:1,messageId:randomUUID(),agentId,timestamp:new Date().toISOString(),type,payload});
+  const terminal=new MiniTerminal(store,tokens,origins,config.TELEGRAM_OWNER_ID!,(id=config.AGENT_ID)=>registry.list().some(agent=>agent.id===id&&agent.online&&agent.capabilities?.includes('mini.terminal')),(payload,id=config.AGENT_ID)=>send(id,envelope('mini.terminal.request',payload,id)),event=>app.log.warn(event,'Terminal flow control fault; content omitted'),config.AGENT_ID);
   app.addHook('onRequest',async(req,reply)=>{
     if(!req.url.startsWith('/mini-api/'))return;
     reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff');
@@ -47,7 +50,17 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
     return{token:tokens.issue(),expiresIn:3600};
   });
   app.post('/mini-api/logout',async(req)=>{tokens.revoke(req.headers.authorization!.slice(7));return{ok:true};});
-  app.get('/mini-api/state',async()=>({agentId:config.AGENT_ID,online:online(),terminalFlowControl:true,projects:(await tasks.scripts(config.AGENT_ID))?.projects.map(p=>({id:p.id,name:p.name}))??[],sessions:await store.sessions()}));
+  const allowedAgents=[config.AGENT_ID,...Object.keys(JSON.parse(config.AGENT_CREDENTIALS??'{}'))];
+  app.get('/mini-api/state',async()=>({agentId:config.AGENT_ID,online:online(),terminalFlowControl:true,agents:allowedAgents.map(id=>({id,online:online(id),capabilities:registry.list().find(a=>a.id===id)?.capabilities??[]})),projects:(await Promise.all(allowedAgents.map(async agentId=>(await tasks.scripts(agentId))?.projects.map(p=>({id:p.id,name:p.name,agentId,online:online(agentId)}))??[]))).flat(),sessions:await store.sessions()}));
+  app.get('/mini-api/account/:agentId',async(req,reply)=>{const id=(req.params as {agentId:string}).agentId;if(!allowedAgents.includes(id)||!authServices.has(id))return reply.code(404).send({code:'CODEX_AUTH_UNAVAILABLE'});return authServices.get(id)!.view();});
+  app.post('/mini-api/account/:agentId/check',async(req,reply)=>{const id=(req.params as {agentId:string}).agentId;if(!allowedAgents.includes(id)||!authServices.has(id))return reply.code(404).send({code:'CODEX_AUTH_UNAVAILABLE'});try{return await authServices.get(id)!.request(randomUUID(),'check');}catch{return reply.code(409).send({code:'CODEX_AUTH_BUSY_OR_UNVERIFIED'});}});
+  app.post('/mini-api/workspace',async(req,reply)=>{
+    const body=req.body as {agentId?:string;operation?:unknown}|undefined,operation=workspaceActionSchema.safeParse(body?.operation);
+    if(!workspaces||!body?.agentId||!allowedAgents.includes(body.agentId)||!operation.success)return reply.code(400).send({code:'INVALID_WORKSPACE_REQUEST'});
+    const projectId='projectId' in operation.data?operation.data.projectId:undefined;
+    if(projectId&&!(await tasks.scripts(body.agentId))?.projects.some(p=>p.id===projectId))return reply.code(404).send({code:'UNKNOWN_PROJECT'});
+    try{return await workspaces.request(body.agentId,operation.data);}catch(error){const code=error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:'WORKSPACE_UNAVAILABLE';return reply.code(409).send({code});}
+  });
   app.post('/mini-api/command',async(req,reply)=>{
     const input=req.body as Record<string,unknown>|undefined;
     if(!input||'actorId'in input)return reply.code(400).send({code:'INVALID_COMMAND'});
@@ -56,21 +69,24 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
     const command=parsed.data;
     if(command.expiresAt<Date.now()||command.expiresAt>Date.now()+300000)return reply.code(400).send({code:'COMMAND_EXPIRED'});
     const session=await store.session(command.sessionId);
+    const agentId=session?.agentId??command.agentId??config.AGENT_ID;
+    if(!allowedAgents.includes(agentId)||(command.agentId&&command.agentId!==agentId))return reply.code(409).send({code:'WORKSPACE_MISMATCH'});
     if(!session) {
-      if(command.action!=='open'||!(await tasks.scripts(config.AGENT_ID))?.projects.some(p=>p.id===command.projectId))return reply.code(404).send({code:'UNKNOWN_WORKSPACE'});
-      if(!online())return reply.code(409).send({code:'AGENT_UPGRADE_OR_CONNECTION_REQUIRED'});
-      await store.create(command.sessionId,command.projectId);
+      if(command.action!=='open'||!(await tasks.scripts(agentId))?.projects.some(p=>p.id===command.projectId))return reply.code(404).send({code:'UNKNOWN_WORKSPACE'});
+      if(!online(agentId))return reply.code(409).send({code:'AGENT_UPGRADE_OR_CONNECTION_REQUIRED'});
+      await store.create(command.sessionId,command.projectId,agentId);
     }else if(session.projectId!==command.projectId)return reply.code(409).send({code:'WORKSPACE_MISMATCH'});
     const record=await store.command(command);
     if(!record.fresh)return{status:record.status,replayed:false};
-    if(!online()||!send(config.AGENT_ID,envelope('mini.command',command))){await store.commandStatus(command.id,'not_dispatched');return reply.code(409).send({code:'AGENT_OFFLINE_NO_RETRY'});}
+    const {agentId:_routingAgent,...wireCommand}=command;
+    if(!online(agentId)||!send(agentId,envelope('mini.command',wireCommand,agentId))){await store.commandStatus(command.id,'not_dispatched');return reply.code(409).send({code:'AGENT_OFFLINE_NO_RETRY'});}
     await store.commandStatus(command.id,'dispatched');return{status:'dispatched',id:command.id};
   });
   app.get('/mini-api/events/:id',async(req,reply)=>{
     const id=(req.params as {id:string}).id,after=Number((req.query as {after?:string}).after??0);
     if(!Number.isSafeInteger(after)||after<0)return reply.code(400).send({code:'INVALID_CURSOR'});
-    if(!await store.session(id))return reply.code(404).send({code:'UNKNOWN_SESSION'});
-    return{packets:await store.packets(id,after),online:online()};
+    const session=await store.session(id);if(!session)return reply.code(404).send({code:'UNKNOWN_SESSION'});
+    return{packets:await store.packets(id,after),online:online(session.agentId)};
   });
   app.get('/mini-api/artifact/:sessionId/:hash',async(req,reply)=>{
     if(!(store instanceof MySqlMiniStore))return reply.code(404).send();
@@ -84,7 +100,8 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
   // Static UI is deliberately separate from dashboard authentication.
   const assets=miniAssets();
   for(const [route,asset]of Object.entries(assets))app.get(route,async(_,reply)=>reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer').header('Content-Security-Policy',`default-src 'self'; script-src 'self' https://telegram.org https://cdn.jsdelivr.net; style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; connect-src 'self' ${[...origins,...[...origins].map(origin=>origin.replace(/^https:/,'wss:').replace(/^http:/,'ws:'))].join(' ')}; img-src 'self' blob:; frame-ancestors https://web.telegram.org https://*.telegram.org; base-uri 'none'; object-src 'none'`).type(asset.type).send(await readFile(asset.file,'utf8')));
-  async function accept(packet:MiniPacket):Promise<void> {
+  async function accept(packet:MiniPacket,agentId=config.AGENT_ID):Promise<void> {
+    const session=await store.session(packet.sessionId);if(!session||(session.agentId??config.AGENT_ID)!==agentId)throw new Error("WORKSPACE_MISMATCH");
     const cursor=await store.packet(packet);
     if(packet.part===packet.parts-1){
       const parts=await store.event(packet.sessionId,packet.eventId);
@@ -95,7 +112,7 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
         if(event.kind==='artifact'&&store instanceof MySqlMiniStore&&event.data.body){await saveArtifact(packet.sessionId,event.data,store);const {body,...metadata}=event.data;await store.artifactMetadata(parts,metadata);}
       }
     }
-    send(config.AGENT_ID,envelope('mini.ack',{sessionId:packet.sessionId,sequence:cursor}));
+    send(agentId,envelope('mini.ack',{sessionId:packet.sessionId,sequence:cursor},agentId));
   }
   async function saveArtifact(sessionId:string,data:any,sql:MySqlMiniStore):Promise<void> {
     if(typeof data.body!=='string'||data.body.length>1_048_576||!['image/png','image/jpeg'].includes(data.mime))return;

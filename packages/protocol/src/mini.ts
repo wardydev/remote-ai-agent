@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 // A closed transport API; the browser cannot choose arbitrary JSON-RPC methods.
-const base = { id: z.string().uuid(), sessionId: z.string().uuid(), projectId: z.string().regex(/^[\w-]{1,64}$/), actorId: z.string().regex(/^[1-9]\d{0,19}$/), expiresAt: z.number().int().positive() };
+const base = { id: z.string().uuid(), sessionId: z.string().uuid(), agentId:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/).optional(), projectId: z.string().regex(/^[\w-]{1,64}$/), actorId: z.string().regex(/^[1-9]\d{0,19}$/), expiresAt: z.number().int().positive() };
 export const miniCommandSchema = z.discriminatedUnion('action', [
   z.object({ ...base, action: z.literal('open') }).strict(),
   z.object({ ...base, action: z.literal('turn'), text: z.string().min(1).max(6000), mode: z.enum(['discuss','code']) }).strict(),

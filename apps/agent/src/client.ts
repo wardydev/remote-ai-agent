@@ -1,3 +1,4 @@
+import {WorkspaceManager} from './workspace-manager.js';
 import { MiniRuntime } from './mini-runtime.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -30,6 +31,8 @@ export function startAgent(config: AgentConfig, options: {
   const tasks = config.SCRIPT_CONTROL_ENABLED === 'true'
     ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE,{enabled:config.CODEX_AUTH_ENABLED==='true',quiesceUsage,codingEnabled:codingEnabled,testingEnabled:testingEnabled,oneShotEnabled}) : undefined;
   if(tasks&&config.REMOTE_CODEX_ENABLED==='true')mini=new MiniRuntime(tasks.registry,tasks.ledger,path.resolve(config.AGENT_DATA_DIR!),config.CODEX_EXECUTABLE,config.REMOTE_TERMINAL_ENABLED==='true',()=>!tasks.auth?.blocksAnalysis());
+  const workspaces=tasks&&config.WORKSPACE_MANAGEMENT_ENABLED==='true'?new WorkspaceManager(tasks.registry,tasks.ledger,tasks.vault,config.WORKSPACE_ROOT!,{cloudpanel:config.CLOUDPANEL_ENABLED==='true',clpctl:config.CLOUDPANEL_EXECUTABLE,allowedRoots:JSON.parse(config.WORKSPACE_ALLOWED_ROOTS)}):undefined;
+  if(mini){mini.maxLiveSessions=config.REMOTE_MAX_LIVE_SESSIONS;if(workspaces)mini.workspaces=workspaces;}
   if(tasks)tasks.remoteBusy=()=>mini?.busy()??false;
   let stopped = false;
   let failures = 0;
@@ -67,6 +70,7 @@ export function startAgent(config: AgentConfig, options: {
       if (tasks && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ version: 1,messageId: randomUUID(),agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(),type: 'script.registry',payload: tasks.registry.snapshot }));
     };
+    if(workspaces)workspaces.changed=publishRegistry;
     const flushTasks = () => {
       if (registered && tasks && ws.readyState === WebSocket.OPEN) for (const payload of tasks.events()) {
         if (ws.bufferedAmount > MAX_PAYLOAD_BYTES*8) break;
@@ -95,7 +99,7 @@ export function startAgent(config: AgentConfig, options: {
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(mini?['mini.remote',...(config.REMOTE_TERMINAL_ENABLED==='true'?['mini.terminal']:[])]:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(workspaces?['workspace.manage']:[]),...(mini?['mini.remote',...(config.REMOTE_TERMINAL_ENABLED==='true'?['mini.terminal']:[])]:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));
@@ -111,6 +115,7 @@ export function startAgent(config: AgentConfig, options: {
         ws.close(1008, 'Invalid controller event'); return;
       }
       const event = parsed.data;
+      if(event.type==='workspace.request'){if(!registered||!workspaces)return;void workspaces.execute(event.payload).then(payload=>{publishRegistry();if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'workspace.result',payload}));}).catch(()=>logger.warn('Workspace operation interrupted; no retry'));return;}
       if(event.type==='mini.terminal.request'){if(['detach','close'].includes(event.payload.action)){terminalSenders.get(event.payload.connectionId)?.stop();terminalSenders.delete(event.payload.connectionId);terminalFaults.delete(event.payload.connectionId);}if(registered&&mini)void mini.terminal(event.payload).catch(()=>logger.warn('Realtime terminal request unavailable'));return;}
       if(event.type==='mini.command'){if(registered&&mini)void mini.execute(event.payload).catch(()=>logger.warn('Mini App command interrupted; no automatic replay'));return;}
       if(event.type==='mini.ack'){if(registered)mini?.ack(event.payload.sessionId,event.payload.sequence);return;}

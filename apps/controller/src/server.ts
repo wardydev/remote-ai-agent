@@ -1,3 +1,4 @@
+import {WorkspaceService} from './workspace-service.js';
 import { installMiniApp } from './mini-app.js';
 import { MySqlMiniStore,type MiniStore } from './mini-store.js';
 import { MySqlTaskStore } from './task-store.js';
@@ -25,9 +26,10 @@ export function validAgentCredentials(expectedId: string, expectedToken: string,
 export function createController(config: ControllerConfig, taskStore?: TaskStore, miniStore?: MiniStore) {
   const app = Fastify({ logger: {
     level: config.LOG_LEVEL,
-    redact: ['req.headers.authorization', 'req.headers.cookie','req.body.cookie', 'token', 'password'],
+    redact: ['req.headers.authorization', 'req.headers.cookie','req.body.cookie','req.body.operation.cookie','req.body.operation.content', 'token', 'password'],
   }, disableRequestLogging: true, bodyLimit: MAX_PAYLOAD_BYTES });
   const registry = new AgentRegistry();
+  const agentCredentials:Record<string,string>={[config.AGENT_ID]:config.AGENT_TOKEN,...JSON.parse(config.AGENT_CREDENTIALS??'{}')};
   const sockets = new Map<string, WebSocket>();
   const send = (id: string, message: object) => {
     const ws = sockets.get(id);
@@ -37,21 +39,26 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   };
   const usage = new UsageService(registry,send);
   const tasks = taskStore ? new TaskService(taskStore,registry,config.AGENT_ID,config.AGENT_TOKEN,send,config.TELEGRAM_OWNER_ID) : undefined;
+  const taskServices=new Map<string,TaskService>(tasks?[[config.AGENT_ID,tasks]]:[]);
+  if(taskStore)for(const[id,token]of Object.entries(agentCredentials))if(id!==config.AGENT_ID)taskServices.set(id,new TaskService(taskStore,registry,id,token,send,config.TELEGRAM_OWNER_ID));
   const inspection=tasks?new InspectionService(tasks,config.TELEGRAM_OWNER_ID??'',send):undefined;
   const credentials=tasks?new CredentialService(tasks,config.TELEGRAM_OWNER_ID??'',send):undefined;
   const registryManagement = taskStore ? new RegistryManagement(taskStore,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID ?? '',send) : undefined;
   const telemetry = new TelemetryCache();
   const codexAuth=config.CODEX_AUTH_ENABLED==='true'&&taskStore?.auth?new CodexAuthService(taskStore.auth,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID!,send,usage):undefined;
+  const authServices=new Map<string,CodexAuthService>(codexAuth?[[config.AGENT_ID,codexAuth]]:[]);
+  if(codexAuth&&taskStore?.auth)for(const id of Object.keys(agentCredentials))if(id!==config.AGENT_ID)authServices.set(id,new CodexAuthService(taskStore.auth,registry,id,config.TELEGRAM_OWNER_ID!,send,usage));
   if(tasks&&codexAuth)tasks.authGuard=async()=>{const state=await codexAuth.store.state(config.AGENT_ID);return !state.activeOperationId&&state.state?.status==='signed_in';};
   if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage,codexAuth,credentials });
   const miniData=miniStore??(config.MINI_APP_ENABLED==='true'&&taskStore instanceof MySqlTaskStore?new MySqlMiniStore(taskStore.pool,config.TELEGRAM_OWNER_ID!,config.AGENT_ID,config.MINI_APP_DATA_KEY!):undefined);
   if(config.MINI_APP_ENABLED==='true'&&(!miniData||!taskStore))throw new Error('Mini App persistence required');
-  const mini=config.MINI_APP_ENABLED==='true'&&miniData&&taskStore?installMiniApp(app,config,miniData,taskStore,registry,send):undefined;
-  const taskTimer = setInterval(() => { void tasks?.tick().catch(() => app.log.error('Task queue operation failed; no task automatically replayed')); },1000);
+  const workspaces=new WorkspaceService(config.TELEGRAM_OWNER_ID??'',id=>registry.list().some(a=>a.id===id&&a.online&&a.capabilities?.includes('workspace.manage')),send,taskStore instanceof MySqlTaskStore?taskStore.pool:undefined);
+  const mini=config.MINI_APP_ENABLED==='true'&&miniData&&taskStore?installMiniApp(app,config,miniData,taskStore,registry,send,workspaces,authServices):undefined;
+  const taskTimer = setInterval(() => { void Promise.all([...taskServices.values()].map(service=>service.tick())).catch(() => app.log.error('Task queue operation failed; no task automatically replayed')); },1000);
   taskTimer.unref();
   const registryTimer = setInterval(() => { void registryManagement?.tick().catch(() => app.log.error('Registry queue operation failed')); },2000);
   registryTimer.unref();
-  const authTimer=setInterval(()=>{void codexAuth?.tick().catch(()=>app.log.error('Codex auth persistence unavailable'));},1000);authTimer.unref();
+  const authTimer=setInterval(()=>{void Promise.all([...authServices.values()].map(service=>service.tick())).catch(()=>app.log.error('Codex auth persistence unavailable'));},1000);authTimer.unref();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES, perMessageDeflate: false });
 
   // Deliberately contains no registry, credentials, or machine metrics.
@@ -62,12 +69,13 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
     if(mini?.terminal.upgrade(request,socket,head))return;
     const idHeader = request.headers['x-agent-id'];
     const id = typeof idHeader === 'string' ? idHeader : undefined;
-    if (request.url !== '/agent' || !validAgentCredentials(config.AGENT_ID, config.AGENT_TOKEN, id, request.headers.authorization)) {
+    if (request.url !== '/agent' || (!id||!Object.hasOwn(agentCredentials,id)||!agentCredentials[id]||!validAgentCredentials(id, agentCredentials[id]!, id, request.headers.authorization))) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
     wss.handleUpgrade(request, socket, head, ws => {
-      const agentId = config.AGENT_ID;
+      const agentId = id!;
+      const agentTasks=taskServices.get(agentId),agentAuth=authServices.get(agentId);
       let registered = false;
       let durableEvents = Promise.resolve();
       let pendingEvents = 0;
@@ -93,16 +101,17 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         if (Math.abs(Date.now() - Date.parse(event.timestamp)) > 120_000) {
           ws.close(1008, 'Stale timestamp'); return;
         }
-        if(event.type==='inspection.result'){if(registered&&sockets.get(agentId)===ws)inspection?.result(event.payload);return;}
+        if(event.type==='workspace.result'){if(registered&&sockets.get(agentId)===ws)void workspaces.result(agentId,event.payload).catch(()=>app.log.error('Workspace result persistence unavailable'));return;}
+        if(event.type==='inspection.result'){if(agentId===config.AGENT_ID&&registered&&sockets.get(agentId)===ws)inspection?.result(event.payload);return;}
         if (event.type === 'agent.register') {
           if (registered) { ws.close(1008, 'Already registered'); return; }
           registered = true;
           clearTimeout(registrationTimeout);
           const previous = sockets.get(agentId);
           if (previous) {
-            mini?.terminal.disconnect();codexAuth?.disconnect();
+            mini?.terminal.disconnect(agentId);agentAuth?.disconnect();
             usage.disconnect(agentId);
-            void tasks?.disconnect().catch(() => app.log.error('Could not persist replaced Agent state'));
+            void agentTasks?.disconnect().catch(() => app.log.error('Could not persist replaced Agent state'));
           }
           sockets.set(agentId, ws);
           previous?.close(1000, 'Replaced by new connection');
@@ -116,27 +125,27 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         }
         if (sockets.get(agentId) !== ws) { ws.close(1008, 'Connection superseded'); return; }
         lastSeen = Date.now();
-        if(event.type==='mini.terminal.frame'){mini?.terminal.frame(event.payload);return;}
+        if(event.type==='mini.terminal.frame'){mini?.terminal.frame(event.payload,agentId);return;}
         if(event.type==='mini.packet'){
           if(!mini||!registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('mini.remote')))return;
           if(pendingEvents>=100){ws.close(1013,'Persistence backpressure');return;}pendingEvents++;
-          durableEvents=durableEvents.then(()=>mini.accept(event.payload)).catch(()=>app.log.error('Mini App packet not acknowledged; payload omitted')).finally(()=>{pendingEvents--;});return;
+          durableEvents=durableEvents.then(()=>mini.accept(event.payload,agentId)).catch(()=>app.log.error('Mini App packet not acknowledged; payload omitted')).finally(()=>{pendingEvents--;});return;
         }
-        if(event.type==='credential.result'){credentials?.result(event.payload);return;}
+        if(event.type==='credential.result'){if(agentId===config.AGENT_ID)credentials?.result(event.payload);return;}
         if(event.type==='codex.auth.progress'||event.type==='codex.auth.snapshot'||event.type==='codex.auth.challenge'){
-          if(!codexAuth||!registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('codex.auth')))return;
+          if(!agentAuth||!registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('codex.auth')))return;
           if(pendingEvents>=100){ws.close(1013,'Persistence backpressure');return;}pendingEvents++;
           durableEvents=durableEvents.then(async()=>{
             if(ws.readyState!==WebSocket.OPEN||sockets.get(agentId)!==ws)return;
             if(event.type==='codex.auth.progress'){
-              if(await codexAuth.progress(event.payload))send(agentId,{version:1,messageId:randomUUID(),agentId,timestamp:new Date().toISOString(),type:'codex.auth.ack',payload:{operationId:event.payload.command.id,sequence:event.payload.sequence}});
-            }else if(event.type==='codex.auth.snapshot')await codexAuth.snapshot(event.payload.state,event.payload.notFound,Date.parse(event.timestamp));
-            else await codexAuth.acceptChallenge(event.payload);
+              if(await agentAuth.progress(event.payload))send(agentId,{version:1,messageId:randomUUID(),agentId,timestamp:new Date().toISOString(),type:'codex.auth.ack',payload:{operationId:event.payload.command.id,sequence:event.payload.sequence}});
+            }else if(event.type==='codex.auth.snapshot')await agentAuth.snapshot(event.payload.state,event.payload.notFound,Date.parse(event.timestamp));
+            else await agentAuth.acceptChallenge(event.payload);
           }).catch(()=>app.log.error('Codex auth event not acknowledged; raw payload omitted')).finally(()=>{pendingEvents--;});
         }else if (event.type === 'script.telemetry') {
           if (registry.list().some(agent => agent.id === agentId && agent.capabilities?.includes('script.telemetry'))) telemetry.accept(event.payload);
         } else if (event.type === 'script.registry' || event.type === 'task.event' || event.type === 'registry.result') {
-          if (!tasks) return;
+          if (!agentTasks) return;
           if (!registry.list().some(agent => agent.id === agentId && agent.capabilities?.includes('script.control'))) {
             ws.close(1008,'Script capability not registered'); return;
           }
@@ -144,9 +153,9 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
           pendingEvents++;
           durableEvents = durableEvents.then(async () => {
             if (ws.readyState !== WebSocket.OPEN || sockets.get(agentId) !== ws) return;
-            if (event.type === 'script.registry') await tasks.register(event.payload);
-            else if (event.type === 'registry.result') await registryManagement?.result(event.payload);
-            else if (await tasks.event(event.payload)) {
+            if (event.type === 'script.registry') await agentTasks.register(event.payload);
+            else if (event.type === 'registry.result') agentId===config.AGENT_ID&&await registryManagement?.result(event.payload);
+            else if (await agentTasks.event(event.payload)) {
               if (ws.readyState === WebSocket.OPEN) send(agentId, { version: 1,messageId: randomUUID(),agentId,
                 timestamp: new Date().toISOString(),type: 'event.ack',payload: { eventId: event.payload.eventId } });
             }
@@ -157,18 +166,18 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         } else {
           registry.observe(agentId, event.payload.metrics, lastSeen);
           if (event.type === 'agent.register') registry.setCapabilities(agentId, event.payload.capabilities);
-          else void tasks?.heartbeat().catch(() => app.log.warn('Agent heartbeat metadata could not be persisted'));
+          else void agentTasks?.heartbeat().catch(() => app.log.warn('Agent heartbeat metadata could not be persisted'));
         }
       });
       ws.on('close', code => {
         clearTimeout(registrationTimeout);
         clearInterval(watchdog);
         if (sockets.get(agentId) === ws) {
-          mini?.terminal.disconnect();sockets.delete(agentId);
+          mini?.terminal.disconnect(agentId);sockets.delete(agentId);
           registry.disconnect(agentId);
-          codexAuth?.disconnect();
+          agentAuth?.disconnect();
           usage.disconnect(agentId);
-          void tasks?.disconnect().catch(() => app.log.error('Could not persist disconnected task state'));
+          void agentTasks?.disconnect().catch(() => app.log.error('Could not persist disconnected task state'));
           app.log.info({ agentId,code }, 'Agent disconnected');
         }
       });
@@ -178,12 +187,12 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   // Upgraded sockets must be drained before HTTP close waits for connections.
   app.addHook('preClose',async()=>{mini?.terminal.drain();for(const ws of wss.clients)ws.terminate();});
   app.addHook('onClose', async () => {
-    usage.close();credentials?.close();inspection?.close();
+    workspaces.close();usage.close();credentials?.close();inspection?.close();
     clearInterval(taskTimer);
     clearInterval(registryTimer);
-    clearInterval(authTimer);await codexAuth?.close();
+    clearInterval(authTimer);await Promise.all([...authServices.values()].map(service=>service.close()));
     await registryManagement?.close();
-    await tasks?.close();
+    await Promise.all([...taskServices.values()].map(service=>service.close()));
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
   });

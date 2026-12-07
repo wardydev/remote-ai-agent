@@ -183,3 +183,8 @@ Diagnostik Controller/Agent mencatat stage, kode, queued bytes, buffered bytes, 
 Setelah perbaikan ini update/build/restart Controller dan Agent sekali, lalu tutup dan buka Mini App kembali. Tidak ada migrasi database atau credential baru. Uji dengan history penuh, mengetik/paste, resize, disconnect/reconnect, lalu periksa alur Diskusi → Coding → approval → diff/verifikasi. Latensi jaringan HP–ngrok–RDP tetap terpisah dari hasil benchmark TLS lokal.
 
 Saat reattach terminal yang sudah hidup, layar masuk fase replay singkat dan baru menerima input setelah history selesai diproses. Balasan otomatis VT/posisi kursor dari history lama tidak diteruskan sebagai ketikan baru ke PowerShell. Startup shell baru tetap menangani query terminal yang memang masih aktif.
+
+## Multi-Agent dan provisioning
+
+Panduan setup Agent VPS, pendaftaran GitHub/folder, CloudPanel, cookies backend via curl,
+serta pengujian lokal/ngrok: [workspaces.md](workspaces.md). Controller memerlukan migrasi 9.
