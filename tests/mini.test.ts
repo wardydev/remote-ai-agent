@@ -156,6 +156,20 @@ describe('Mini App native session boundaries',()=>{
   });
 });
 describe('native workspace tools',()=>{
+  it('refreshes project backend metadata every turn without exposing secrets or changing Dad messages',async()=>{
+    const f=await runtimeFixture();let connections:any[]=[];const describe=vi.fn((project:string)=>{expect(project).toBe('demo');return connections;});f.runtime.workspaces={describe}as any;
+    const text='Berapa rental hari ini?';await f.runtime.execute(f.command('turn',{mode:'discuss',text}));
+    const params=()=> (f.call.mock.calls.filter(([method])=>method==='turn/start').at(-1)as any)[1];
+    expect(params().input[0].text).toContain('"connections":[]');expect(params().input.at(-1).text).toBe(text);expect(params().sandboxPolicy).toMatchObject({type:'readOnly',networkAccess:false});
+    f.notify('turn/completed',{turn:{id:'turn-1',status:'completed'}});
+    connections=[{id:'rently-backend',name:'Rently',origin:'https://rently.example.test',entryPath:'/admin',purpose:'Rental records',expiresAt:'2030-01-01T00:00:00.000Z',cookie:'private-cookie'}];
+    await f.runtime.execute(f.command('turn',{mode:'discuss',text:'Cek lagi'}));expect(params().input[0].text).toContain('rently-backend');expect(JSON.stringify(params())).not.toContain('private-cookie');expect(describe).toHaveBeenCalledTimes(2);
+    expect(events(f.runtime.packets()).filter(e=>e.kind==='user').map(e=>e.data.text)).toEqual([text,'Cek lagi']);
+    f.notify('turn/completed',{turn:{id:'turn-1',status:'completed'}});connections=[];await f.runtime.execute(f.command('turn',{mode:'code',text:'Periksa source saja'}));expect(params().input[0].text).not.toContain('rently-backend');expect(params().sandboxPolicy).toMatchObject({type:'workspaceWrite',networkAccess:false});
+  });
+  it('reports unavailable metadata in context instead of silently falling back to cookie file discovery',async()=>{
+    const f=await runtimeFixture();f.runtime.workspaces={describe:()=>{throw new Error('Storage unavailable');}}as any;await f.runtime.execute(f.command('turn',{mode:'discuss',text:'Cari ID service'}));const params=(f.call.mock.calls.find(([method])=>method==='turn/start')as any)[1];expect(params.input[0].text).toContain('"status":"unavailable"');expect(params.input.at(-1).text).toBe('Cari ID service');
+  });
   it('parks idle native processes and resumes the preserved project thread',async()=>{
     const f=await runtimeFixture();f.runtime.maxLiveSessions=1;const second={...base(),action:'open'}as MiniCommand;await f.runtime.execute(second);expect(events(f.runtime.packets()).some(e=>e.data.reason==='IDLE_SESSION_PARKED_THREAD_PRESERVED')).toBe(true);
     await f.runtime.execute(f.command('open'));expect(f.call.mock.calls.some(([method])=>method==='thread/resume')).toBe(true);expect(f.records.get('mini:'+f.open.sessionId).threadId).toBe('thread-1');

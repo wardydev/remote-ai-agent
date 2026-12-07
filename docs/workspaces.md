@@ -175,3 +175,11 @@ ENV_FILE=.env.agent-workspace-local node apps/agent/dist/index.js
 ```
 
 Saat kembali ke produksi, arahkan menu ke MINI_APP_URL produksi dari konfigurasi VPS. Jika menu sempat diubah oleh setup pengujian, backup owner sebelumnya tersimpan di `data/workspace-menu-backup.json`; backup lama `.mini-menu-backup.json` dapat berasal dari pengujian terdahulu, jadi periksa tujuannya sebelum restore.
+
+## Konteks backend otomatis pada AI Chat
+
+Agent menyertakan snapshot metadata koneksi project pada setiap turn AI Chat: nama/ID, origin, halaman awal, kegunaan, expiry, dan beberapa path yang sudah ditemukan. Cookies, kunci vault, dan referensi internal credential tidak ikut dikirim ke model. Snapshot dibaca ulang, sehingga penambahan atau penghapusan akses terlihat pada pesan berikutnya tanpa membuat ulang project.
+
+Contoh permintaan biasa: “Kids, cek jumlah rental hari ini dari backend yang sudah tersambung.” Codex diarahkan untuk memeriksa koneksi lalu membaca dashboard melalui workspace backend.list/backend.request. Ia tidak perlu mencari cookies dalam source atau menebak /health. Shell curl tidak otomatis membawa cookies vault; error jaringan sandbox pada shell tidak berarti tool Agent backend juga terblokir. Mode diskusi dan izin jaringan sandbox tetap dipertahankan.
+
+Pembaruan ini membutuhkan source terbaru, build, dan restart Agent pada RDP/VPS yang mengeksekusi Codex. Tidak ada migrasi database baru. Sesi lama yang tidak memiliki tool workspace perlu percakapan AI Chat baru; riwayat lama tidak dihapus. Codex yang dijalankan sendiri dari Terminal tetap terpisah dari tool dan konteks AI Chat.
