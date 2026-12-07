@@ -1,0 +1,224 @@
+PANDUAN UPDATE VPS CLOUDPANEL DAN AGENT
+=====================================
+
+Domain: https://arkad.akunbox.cloud
+Repository: /home/akunbox-arkad/htdocs/arkad.akunbox.cloud
+Controller: 127.0.0.1:4002, dijalankan melalui PM2.
+Agent Windows: rdp-01. Agent VPS tambahan: vps-01.
+
+Menu Telegram Open Kids sudah dikembalikan ke domain VPS.
+Controller lokal dan ngrok pengujian sudah dihentikan.
+Langkah di bawah dilakukan pada VPS dan Windows masing-masing.
+
+1. UPDATE CONTROLLER VPS
+-----------------------
+Masuk SSH sebagai root, kemudian:
+
+cd /home/akunbox-arkad/htdocs/arkad.akunbox.cloud
+pm2 list
+git status --short
+free -h
+
+Catat nama proses Controller yang sudah ada. Pada perintah berikut,
+ganti NAMA_CONTROLLER dengan nama tersebut; jangan menjalankan Controller kedua.
+Jika git status menampilkan perubahan source, selesaikan dahulu tanpa reset paksa.
+Cadangkan database dan file konfigurasi privat sebelum migrasi.
+Pertahankan .env, MINI_APP_DATA_KEY, direktori data Mini App, dan token Agent lama.
+Jangan menyalin .env.mini-local atau database pengujian lokal ke production.
+
+pm2 stop NAMA_CONTROLLER
+git pull --ff-only
+pnpm install --frozen-lockfile
+
+Periksa .env Controller. Sesuaikan nilai berikut, pertahankan konfigurasi lain:
+
+CONTROLLER_HOST=127.0.0.1
+CONTROLLER_PORT=4002
+TELEGRAM_ENABLED=true
+TASKS_ENABLED=true
+DASHBOARD_ENABLED=true
+DASHBOARD_ORIGIN=https://arkad.akunbox.cloud
+MINI_APP_ENABLED=true
+MINI_APP_URL=https://arkad.akunbox.cloud/mini-app
+MINI_APP_ORIGINS=https://arkad.akunbox.cloud
+MINI_APP_PREVIEW_ENABLED=false
+CODEX_AUTH_ENABLED=true
+AGENT_ID=rdp-01
+
+AGENT_TOKEN tetap token rdp-01 yang lama. Pertahankan TELEGRAM_BOT_TOKEN,
+TELEGRAM_OWNER_ID, password dashboard, konfigurasi MySQL, DeepInfra, dan voice.
+MINI_APP_DATA_KEY dan MINI_APP_DATA_DIR existing harus tetap sama agar data
+terenkripsi lama terbaca. Data privat sebaiknya di luar webroot; jika memindahkan
+lokasinya, salin data existing dahulu dengan izin yang sesuai, jangan folder kosong.
+
+Jika juga menambahkan Agent VPS, buat token terpisah:
+
+openssl rand -hex 32
+
+Simpan hasilnya secara privat pada dua tempat: entry vps-01 Controller dan
+AGENT_TOKEN pada .env.agent-vps. Jangan gunakan token rdp-01 untuk Agent baru.
+Tambahkan/gabungkan entry berikut tanpa menghapus Agent tambahan yang sudah ada:
+
+AGENT_CREDENTIALS={"vps-01":"TOKEN_BARU_HASIL_OPENSSL"}
+
+Kemudian jalankan:
+
+ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pnpm db:migrate
+ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pnpm db:verify
+pnpm build
+ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pm2 restart NAMA_CONTROLLER --update-env
+pm2 save
+pm2 logs NAMA_CONTROLLER --lines 40
+
+Keluar dari tampilan logs menggunakan Ctrl+C; proses PM2 tetap hidup.
+Migrasi terbaru adalah 10. Receipt penyiapan disimpan di raa_workspace_receipts. Migrasi mempertahankan data existing.
+Jika install/migrasi/build gagal, perbaiki dahulu sebelum restart Controller.
+
+curl -fsS http://127.0.0.1:4002/health
+curl -fsS https://arkad.akunbox.cloud/health
+
+Keduanya harus mengembalikan status ok. Buka /mini-app melalui Open Kids Telegram.
+Pastikan hanya Controller VPS yang melakukan polling bot yang sama.
+
+Proxy CloudPanel yang sudah bekerja tetap digunakan. Jika perlu disesuaikan,
+pastikan /mini-app dan /mini-api/* diteruskan ke 127.0.0.1:4002, serta WebSocket
+/agent dan /mini-api/terminal mendukung Upgrade, HTTP/1.1, dan timeout panjang.
+Jangan menimpa seluruh vhost. Setelah perubahan Nginx:
+
+nginx -t
+systemctl reload nginx
+
+Reload hanya dilakukan jika pengecekan konfigurasi berhasil.
+
+2. SAMBUNGKAN KEMBALI AGENT WINDOWS
+----------------------------------
+Pada RDP, tutup Agent lama dengan Ctrl+C. Di PowerShell:
+
+cd C:\Users\Administrator\Downloads\remote-ai-agent
+git pull --ff-only
+pnpm.cmd install --frozen-lockfile
+pnpm.cmd build
+notepad .env.agent
+
+Ubah hanya alamat Controller dari ngrok menjadi:
+
+CONTROLLER_URL=wss://arkad.akunbox.cloud/agent
+
+Pertahankan AGENT_ID=rdp-01, AGENT_TOKEN lama, AGENT_DATA_DIR,
+SCRIPT_REGISTRY_FILE, WORKSPACE_ROOT, CODEX_HOME, dan konfigurasi project existing.
+Tidak perlu menjalankan setup:project/setup:worker ulang, mendaftarkan ulang
+project, atau memasukkan ulang cookies yang masih tersimpan pada Agent Windows.
+
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm.cmd --filter @remote/agent start
+
+Harus muncul Agent connected and registered. Pada Mini App pilih Agent rdp-01,
+periksa akun Codex, lalu buka project yang benar. Tutup dan buka lagi sesi CLI
+Codex yang lama agar daftar tool MCP terbaru dimuat.
+
+Jika MCP belum pernah disiapkan pada user Windows yang menjalankan Agent:
+
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm.cmd setup:backend-mcp
+
+Untuk memeriksa koneksi MCP pada project Rently:
+
+pnpm.cmd backend:mcp-check --project-dir "C:\Users\Administrator\remote-workspaces\rently-bot"
+
+Pemeriksaan tersebut tidak memanggil model atau menampilkan cookies.
+Chat pengujian di Controller lokal tidak otomatis masuk ke database VPS.
+Jika sesi lokal lama tidak bisa dilanjutkan, buat sesi baru pada project production.
+
+3. OPSIONAL: PASANG AGENT VPS UNTUK WORKSPACE LINUX
+-------------------------------------------------
+Bagian ini diperlukan untuk menjalankan project baru di VPS, bukan untuk
+menyambungkan kembali project Windows saja. Controller dan Agent tetap dua proses.
+
+Sebagai root di repository VPS:
+
+command -v node
+command -v codex
+codex login status
+git --version
+curl --version
+command -v clpctl
+mkdir -p /root/arkad-agent-data /root/arkad-workspaces
+chmod 700 /root/arkad-agent-data /root/arkad-workspaces
+nano .env.agent-vps
+
+Isi file baru ini; jangan menimpa .env Controller:
+
+AGENT_ID=vps-01
+AGENT_TOKEN=TOKEN_BARU_YANG_SAMA_DENGAN_ENTRY_VPS_DI_CONTROLLER
+CONTROLLER_URL=ws://127.0.0.1:4002/agent
+AGENT_DATA_DIR=/root/arkad-agent-data
+SCRIPT_REGISTRY_FILE=/root/arkad-agent-data/projects.json
+WORKSPACE_ROOT=/root/arkad-workspaces
+WORKSPACE_ALLOWED_ROOTS=[]
+WORKSPACE_MANAGEMENT_ENABLED=true
+SCRIPT_CONTROL_ENABLED=true
+REGISTRY_MANAGEMENT_ENABLED=true
+REMOTE_CODEX_ENABLED=true
+REMOTE_TERMINAL_ENABLED=true
+REMOTE_MAX_LIVE_SESSIONS=1
+CODEX_AUTH_ENABLED=true
+CODEX_EXECUTABLE=/root/.nvm/versions/node/v24.13.0/bin/codex
+CODEX_HOME=/root/.codex
+CODEX_USAGE_ENABLED=true
+BACKEND_MCP_ENABLED=auto
+CLOUDPANEL_ENABLED=true
+CLOUDPANEL_EXECUTABLE=/usr/bin/clpctl
+LOG_LEVEL=info
+
+Loopback ws di atas hanya untuk Agent dan Controller pada VPS yang sama.
+Agent Windows tetap menggunakan wss domain publik. Sesuaikan path executable
+jika hasil command -v berbeda. Codex dan Agent harus memakai user root yang sama.
+
+chmod 600 .env.agent-vps
+ENV_FILE=.env.agent-vps pnpm setup:workspace
+ENV_FILE=.env.agent-vps pnpm workspace:check
+ENV_FILE=.env.agent-vps pnpm mini:check
+ENV_FILE=.env.agent-vps pnpm setup:backend-mcp
+
+Setup membuat Workspace manager tanpa clone atau menjalankan aplikasi.
+Jika registry sudah ada, registry dipertahankan. Jangan lanjut jika pemeriksaan gagal.
+Jalankan Agent baru melalui PM2 sekali saja:
+
+ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env.agent-vps pm2 start apps/agent/dist/index.js --name arkad-agent-vps --cwd /home/akunbox-arkad/htdocs/arkad.akunbox.cloud --interpreter /root/.nvm/versions/node/v24.13.0/bin/node
+pm2 save
+pm2 logs arkad-agent-vps --lines 40
+
+Jika arkad-agent-vps sudah ada, gunakan pm2 restart arkad-agent-vps --update-env
+dengan ENV_FILE yang sama, bukan pm2 start lagi.
+
+Pada Mini App: pilih vps-01, Periksa Codex Agent, periksa akun, lalu pilih
+Workspace manager. Gunakan Tambah project dengan GitHub SSH atau folder existing.
+Review rencana sebelum setujui. Setelah clone, pindah ke project yang terdaftar
+sebelum coding. Install, .env aplikasi, build, dan start merupakan langkah terpisah.
+
+Folder website CloudPanel existing dapat didaftarkan dengan menambahkan root
+terbatas ke WORKSPACE_ALLOWED_ROOTS, misalnya ["/home/site-user/htdocs"].
+Project baru yang dibuat melalui CloudPanel harus memakai folder dan kepemilikan
+site yang benar; jangan memindahkan data privat Agent ke document root website.
+
+Project Windows tidak otomatis dipindahkan ke VPS. Clone dan konfigurasi runtime
+VPS dilakukan terpisah. Cookies backend juga terikat Agent/project; tambahkan akses
+backend lagi pada project VPS yang baru, bukan menyalin vault Windows.
+
+4. URUTAN PENGUJIAN PRODUCTION
+------------------------------
+1) Health lokal 4002 dan domain publik status ok; Open Kids membuka domain VPS.
+2) rdp-01 online; daftar script/project existing tetap tersedia.
+3) Chat dan terminal project Windows bisa membaca file tanpa perubahan.
+4) Pada terminal project Rently: minta Codex melihat koneksi backend terdaftar,
+   lalu membaca Rentals via backend_request dan backend_read tanpa mengubah data.
+   Konfirmasi sumber, tanggal, zona waktu, dan hasil; cookies tidak ditampilkan.
+5) Jika Agent VPS dipasang: vps-01 online dan akun Codex terverifikasi.
+6) Clone satu project uji via SSH; buka Chat dan Terminal pada project tersebut.
+7) Pindah antara project/Agent dan pastikan percakapan serta direktori terminal sesuai.
+8) Baru lakukan install/build/test dan start aplikasi uji di port yang belum dipakai.
+9) Restart satu Agent, pastikan reconnect dan project tetap tersedia; request lama
+   tidak dianggap otomatis dijalankan ulang.
+
+Jika masalah muncul, catat Agent, project, tahap, dan kode error yang disanitasi.
+Jangan kirim .env, cookies, token, atau log mentah yang mengandung credential.

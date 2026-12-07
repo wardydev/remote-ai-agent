@@ -1,3 +1,4 @@
+import {z} from 'zod';
 import type {CodexAuthService} from './codex-auth-service.js';
 import {workspaceActionSchema} from '@remote/protocol';
 import type {WorkspaceService} from './workspace-service.js';
@@ -60,6 +61,16 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
     const projectId='projectId' in operation.data?operation.data.projectId:undefined;
     if(projectId&&!(await tasks.scripts(body.agentId))?.projects.some(p=>p.id===projectId))return reply.code(404).send({code:'UNKNOWN_PROJECT'});
     try{return await workspaces.request(body.agentId,operation.data);}catch(error){const code=error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:'WORKSPACE_UNAVAILABLE';return reply.code(409).send({code});}
+  });
+  app.post('/mini-api/workspace/operations',async(req,reply)=>{
+    const body=req.body as {agentId?:string;operation?:unknown;id?:string}|undefined,operation=workspaceActionSchema.safeParse(body?.operation);
+    if(!workspaces||!body?.agentId||!allowedAgents.includes(body.agentId)||!operation.success||!body.id||!z.string().uuid().safeParse(body.id).success)return reply.code(400).send({code:'INVALID_WORKSPACE_REQUEST'});
+    try{return await workspaces.begin(body.agentId,operation.data,body.id);}catch(error){const code=error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:'WORKSPACE_UNAVAILABLE';return reply.code(409).send({code});}
+  });
+  app.get('/mini-api/workspace/operations/:id',async(req,reply)=>{
+    const id=(req.params as {id:string}).id;if(!z.string().uuid().safeParse(id).success)return reply.code(400).send({code:'INVALID_OPERATION_ID'});
+    const row=await workspaces?.operation(id);if(!row||!allowedAgents.includes(row.agentId))return reply.code(404).send({code:'WORKSPACE_OPERATION_NOT_FOUND'});
+    const {fingerprint:_private,...receipt}=row;return receipt;
   });
   app.post('/mini-api/command',async(req,reply)=>{
     const input=req.body as Record<string,unknown>|undefined;

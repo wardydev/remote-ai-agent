@@ -1,3 +1,4 @@
+import {ManagedProcesses} from './managed-process.js';
 import {startBackendBridge} from './backend-bridge.js';
 import {WorkspaceManager} from './workspace-manager.js';
 import { MiniRuntime } from './mini-runtime.js';
@@ -33,6 +34,7 @@ export function startAgent(config: AgentConfig, options: {
     ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE,{enabled:config.CODEX_AUTH_ENABLED==='true',quiesceUsage,codingEnabled:codingEnabled,testingEnabled:testingEnabled,oneShotEnabled}) : undefined;
   if(tasks&&config.REMOTE_CODEX_ENABLED==='true')mini=new MiniRuntime(tasks.registry,tasks.ledger,path.resolve(config.AGENT_DATA_DIR!),config.CODEX_EXECUTABLE,config.REMOTE_TERMINAL_ENABLED==='true',()=>!tasks.auth?.blocksAnalysis());
   const workspaces=tasks&&config.WORKSPACE_MANAGEMENT_ENABLED==='true'?new WorkspaceManager(tasks.registry,tasks.ledger,tasks.vault,config.WORKSPACE_ROOT!,{cloudpanel:config.CLOUDPANEL_ENABLED==='true',clpctl:config.CLOUDPANEL_EXECUTABLE,allowedRoots:JSON.parse(config.WORKSPACE_ALLOWED_ROOTS)}):undefined;
+  if(workspaces)workspaces.processes=new ManagedProcesses(tasks!.registry,tasks!.ledger,path.resolve(config.AGENT_DATA_DIR!));
   if(mini){mini.maxLiveSessions=config.REMOTE_MAX_LIVE_SESSIONS;if(workspaces)mini.workspaces=workspaces;}
   const backendBridge=workspaces&&config.BACKEND_MCP_ENABLED!=='false'?startBackendBridge(tasks!.registry,workspaces,path.resolve(config.AGENT_DATA_DIR!),'1').catch(()=>{logger.warn('Backend MCP bridge unavailable; check Agent private storage and loopback access');return undefined;}):Promise.resolve(undefined);
   if(tasks)tasks.remoteBusy=()=>mini?.busy()??false;
@@ -117,7 +119,7 @@ export function startAgent(config: AgentConfig, options: {
         ws.close(1008, 'Invalid controller event'); return;
       }
       const event = parsed.data;
-      if(event.type==='workspace.request'){if(!registered||!workspaces)return;void workspaces.execute(event.payload).then(payload=>{publishRegistry();if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'workspace.result',payload}));}).catch(()=>logger.warn('Workspace operation interrupted; no retry'));return;}
+      if(event.type==='workspace.request'){if(!registered||!workspaces)return;void workspaces.execute(event.payload,stage=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'workspace.progress',payload:{id:event.payload.id,stage}}));}).then(payload=>{publishRegistry();if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'workspace.result',payload}));}).catch(()=>logger.warn('Workspace operation interrupted; no retry'));return;}
       if(event.type==='mini.terminal.request'){if(['detach','close'].includes(event.payload.action)){terminalSenders.get(event.payload.connectionId)?.stop();terminalSenders.delete(event.payload.connectionId);terminalFaults.delete(event.payload.connectionId);}if(registered&&mini)void mini.terminal(event.payload).catch(()=>logger.warn('Realtime terminal request unavailable'));return;}
       if(event.type==='mini.command'){if(registered&&mini)void mini.execute(event.payload).catch(()=>logger.warn('Mini App command interrupted; no automatic replay'));return;}
       if(event.type==='mini.ack'){if(registered)mini?.ack(event.payload.sessionId,event.payload.sequence);return;}

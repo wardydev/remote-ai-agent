@@ -64,6 +64,11 @@ describe('workspace provisioning and backend credentials',()=>{
   const oversized=await execute({action:'backend.request',projectId:'demo',connectionId:'admin',path:'/too-large',method:'GET'});expect(oversized).toMatchObject({ok:false,code:'BACKEND_DOWNLOAD_TOO_LARGE'});
   const redirect=await execute({action:'backend.request',projectId:'demo',connectionId:'admin',path:'/redirect',method:'GET'});expect(redirect).toMatchObject({ok:true,data:{status:302,redirectFollowed:false}});expect(cookies).toHaveLength(5);
  });
+ it('reports Cloudflare challenge evidence without retrying or treating it as application data',async()=>{
+  const f=await fixture();await f.execute({action:'backend.put',projectId:'demo',profile,cookie:'session=private-cookie'});
+  f.run.mockImplementation(async()=>'<html><script src="/cdn-cgi/challenge-platform/x"></script>Enable JavaScript and cookies</html>\n__KIDS_HTTP__403');
+  expect(await f.execute({action:'backend.request',projectId:'demo',connectionId:'admin',path:'/',method:'GET'})).toMatchObject({ok:true,data:{status:403,accessIssue:{code:'BACKEND_CHALLENGE'}}});expect(f.run).toHaveBeenCalledOnce();
+ });
  it('keeps connection project scope and denies cross-origin navigation',async()=>{
   const f=await fixture();await f.execute({action:'backend.put',projectId:'demo',profile,cookie:'session=private-cookie'});
   for(const target of ['//evil.test/data','/\\evil.test','/data\nheader=x'])expect(()=>backendUrl(profile.origin,target)).toThrow('BACKEND_PATH_DENIED');
@@ -98,6 +103,24 @@ describe('workspace provisioning and backend credentials',()=>{
  it('runs real subprocesses with bounded output and no shell evaluation',async()=>{expect(await runCommand(process.execPath,['-e','process.stdout.write(process.argv[1])','$(echo unsafe)'])).toBe('$(echo unsafe)');await expect(runCommand(process.execPath,['-e','process.stdout.write("a".repeat(100))'],{limit:10})).rejects.toThrow('RESPONSE_TOO_LARGE');});
 });
 describe('multi-Agent credentials and workspace broker',()=>{
+ it('starts an async provisioning operation once, exposes progress and preserves the final result',async()=>{
+  const send=vi.fn(()=>true),service=new WorkspaceService('123',()=>true,send),id=randomUUID(),reviewId=randomUUID();
+  const [a,b]=await Promise.all([service.begin('vps',{action:'project.apply',reviewId},id),service.begin('vps',{action:'project.apply',reviewId},id)]);
+  expect(a.id).toBe(b.id);await vi.waitFor(()=>expect(send).toHaveBeenCalledOnce());
+  await service.progress('rdp',id,'cloning');expect((await service.operation(id))?.stage).toBe('dispatching');
+  await service.progress('vps',id,'cloning');expect(await service.operation(id)).toMatchObject({status:'running',stage:'cloning'});
+  await service.result('vps',{id,ok:true,code:'OK',data:{projectId:'new',codeReady:true,runtimeReady:false}});
+  await vi.waitFor(async()=>expect(await service.operation(id)).toMatchObject({status:'completed',result:{data:{projectId:'new'}}}));
+  expect((await service.begin('vps',{action:'project.apply',reviewId},id)).status).toBe('completed');expect(send).toHaveBeenCalledOnce();
+  await expect(service.begin('rdp',{action:'project.apply',reviewId},id)).rejects.toThrow('OPERATION_ID_CONFLICT');service.close();
+ });
+ it('publishes real clone/register stages and scopes managed process tools to the active project',async()=>{
+  const f=await fixture(),plan=await f.execute({action:'project.plan',project:{id:'second',name:'Second',source:'github',location:'git@github.com:example/repo.git'}}),stages:string[]=[];
+  await f.manager.execute({id:randomUUID(),actorId:'123',expiresAt:Date.now()+300000,operation:{action:'project.apply',reviewId:(plan.data as any).reviewId}},stage=>stages.push(stage));
+  expect(stages).toEqual(['preparing','cloning','registering']);
+  expect(parseWorkspaceTool({action:'process.stop',projectId:'other',name:'dev'},'demo')).toEqual({action:'process.stop',projectId:'demo',name:'dev'});
+ });
+
  it('requires different credentials for every Agent',()=>{
   expect(controllerConfigSchema.safeParse({AGENT_ID:'rdp',AGENT_TOKEN:'a'.repeat(40),AGENT_CREDENTIALS:JSON.stringify({vps:'a'.repeat(40)})}).success).toBe(false);
   expect(controllerConfigSchema.safeParse({AGENT_ID:'rdp',AGENT_TOKEN:'a'.repeat(40),AGENT_CREDENTIALS:JSON.stringify({vps:'b'.repeat(40)})}).success).toBe(true);

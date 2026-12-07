@@ -1,7 +1,7 @@
 import{test,expect,type Page}from'@playwright/test';
 import{randomUUID}from'node:crypto';
 async function setup(page:Page,{history=false,multiAgent=false}={}){
- const sessions=new Map<string,any>(),packets=new Map<string,any[]>(),commands:any[]=[],streams:any[]=[],approvals=new Map<string,string>();
+ const sessions=new Map<string,any>(),packets=new Map<string,any[]>(),commands:any[]=[],streams:any[]=[],approvals=new Map<string,string>(),operations=new Map<string,any>();
  const initial={id:randomUUID(),projectId:'poc',createdAt:Date.now(),updatedAt:Date.now()};sessions.set(initial.id,initial);
  const projects=multiAgent?[{id:'demo',name:'RDP project',agentId:'rdp-01',online:true},{id:'demo',name:'VPS project',agentId:'vps-01',online:true}]:[{id:'poc',name:'Dummy worker only'},{id:'bot-check',name:'Bot check service API'}];
  await page.addInitScript(()=>{(window as any).Telegram={WebApp:{initData:'synthetic-owner-session',ready(){},expand(){},setHeaderColor(){},setBackgroundColor(){},onEvent(){},requestFullscreen(){this.isFullscreen=true;},isFullscreen:false}};});
@@ -11,6 +11,13 @@ async function setup(page:Page,{history=false,multiAgent=false}={}){
   const url=new URL(route.request().url()),body=route.request().postDataJSON();
   if(url.pathname.endsWith('/auth'))return route.fulfill({json:{token:'fake-owner-token-for-ui-test'}});
   if(url.pathname.endsWith('/state'))return route.fulfill({json:{agentId:multiAgent?'rdp-01':undefined,agents:multiAgent?[{id:'rdp-01',online:true,capabilities:['mini.remote']},{id:'vps-01',online:true,capabilities:['mini.remote','workspace.manage']}]:[],online:true,terminalFlowControl:true,projects,sessions:[...sessions.values()]}});
+  if(url.pathname.endsWith('/workspace/operations')){
+   commands.push(body);operations.set(body.id,{id:body.id,agentId:body.agentId,status:'running',stage:'cloning',polls:0});return route.fulfill({json:operations.get(body.id)});
+  }
+  if(url.pathname.includes('/workspace/operations/')){
+   const row=operations.get(url.pathname.split('/').at(-1)!);if(!row)return route.fulfill({status:404,json:{code:'WORKSPACE_OPERATION_NOT_FOUND'}});
+   row.polls++;if(row.polls>=2){if(!projects.some(p=>p.id==='second'))projects.push({id:'second',name:'Second',agentId:row.agentId,online:true}as any);Object.assign(row,{status:'completed',result:{ok:true,code:'OK',data:{projectId:'second',path:'/private/second',codeReady:true,runtimeReady:false}}});}return route.fulfill({json:row});
+  }
   if(url.pathname.endsWith('/workspace')){
    commands.push(body);if(body.operation.action==='project.plan')return route.fulfill({json:{id:randomUUID(),ok:true,code:'OK',data:{reviewId:randomUUID(),expiresAt:Date.now()+300000,destination:'/private/second',steps:['clone','register']}}});
    if(body.operation.action==='project.apply'){projects.push({id:'second',name:'Second',agentId:body.agentId,online:true}as any);return route.fulfill({json:{id:randomUUID(),ok:true,code:'OK',data:{projectId:'second',codeReady:true,runtimeReady:false}}});}
@@ -48,7 +55,7 @@ async function setup(page:Page,{history=false,multiAgent=false}={}){
    }else if(value.type==='close')ws.send(JSON.stringify({type:'state',status:'closed',sessionId:stream.sessionId}));
   });ws.onClose(()=>{stream.closed=true;});
  });
- const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));await page.goto('/mini-app');await expect(page.locator('#project-cards .project-card')).toHaveCount(2);return{sessions,commands,streams,errors};
+ const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));await page.goto('/mini-app');await expect(page.locator('#project-cards .project-card')).toHaveCount(2);return{sessions,commands,streams,errors,operations};
 }
 test('starts with an explicit project picker and opens the second project once',async({page},testInfo)=>{
  const f=await setup(page);expect(f.commands).toHaveLength(0);await expect(page.locator('#project-picker')).toBeVisible();await page.screenshot({path:testInfo.outputPath('project-picker.png')});
@@ -103,7 +110,19 @@ test('keeps identically named projects on different Agents in separate sessions'
  const f=await setup(page,{multiAgent:true});await page.locator('.project-card[data-agent-id="vps-01"][data-project-id="demo"]').click();await expect(page.locator('#workspace-title')).toHaveText('VPS project');await page.locator('#prompt').fill('VPS draft');await page.locator('#workspace-title').click();await page.locator('.project-card[data-agent-id="rdp-01"][data-project-id="demo"]').click();await expect(page.locator('#workspace-title')).toHaveText('RDP project');await expect(page.locator('#prompt')).toHaveValue('');await page.locator('#prompt').fill('RDP draft');await page.locator('#workspace-title').click();await page.locator('.project-card[data-agent-id="vps-01"][data-project-id="demo"]').click();await expect(page.locator('#prompt')).toHaveValue('VPS draft');const opens=f.commands.filter((c:any)=>c.action==='open');expect(opens[0].agentId).toBe('vps-01');expect(opens[1].agentId).toBe('rdp-01');expect(opens[0].sessionId).toBe(opens[2].sessionId);
 });
 test('reviews a new project before provisioning and sends cookies only through the private form',async({page})=>{
- const f=await setup(page,{multiAgent:true});await page.locator('#add-project').click();await page.getByLabel('Project ID',{exact:true}).fill('second');await page.getByLabel('Nama project',{exact:true}).fill('Second');await page.getByLabel('URL GitHub atau path folder',{exact:true}).fill('https://github.com/example/second');await page.getByRole('button',{name:'Tinjau rencana',exact:true}).click();await expect(page.locator('#workspace-result')).toContainText('/private/second');expect(f.commands.filter((c:any)=>c.operation?.action==='project.apply')).toHaveLength(0);await page.getByRole('button',{name:'Setujui dan jalankan',exact:true}).click();await expect(page.locator('#workspace-result')).toContainText('codeReady');await page.locator('[data-close="workspace-dialog"]').click();await expect(page.getByRole('button',{name:/Second/})).toBeVisible();
+ const f=await setup(page,{multiAgent:true});await page.locator('#add-project').click();await page.getByLabel('Project ID',{exact:true}).fill('second');await page.getByLabel('Nama project',{exact:true}).fill('Second');await page.getByLabel('URL GitHub atau path folder',{exact:true}).fill('https://github.com/example/second');await page.getByRole('button',{name:'Tinjau rencana',exact:true}).click();await expect(page.locator('#workspace-result')).toContainText('/private/second');expect(f.commands.filter((c:any)=>c.operation?.action==='project.apply')).toHaveLength(0);await page.getByRole('button',{name:'Setujui dan jalankan',exact:true}).click();await expect(page.locator('#workspace-result')).toContainText('Source project siap');await expect(page.getByRole('button',{name:'Buka project',exact:true})).toBeInViewport();expect(f.commands.filter((c:any)=>c.operation?.action==='project.apply')).toHaveLength(1);await page.screenshot({path:'test-results/workspace-provision-'+test.info().project.name+'.png',fullPage:true});await page.locator('[data-close="workspace-dialog"]').click();await expect(page.getByRole('button',{name:/Second/})).toBeVisible();
  await page.locator('.project-card[data-agent-id="vps-01"][data-project-id="demo"]').click();await page.locator('#workspace-access').click();await page.getByLabel('Nama koneksi / ID',{exact:true}).fill('admin');await page.getByLabel('Origin HTTPS backend',{exact:true}).fill('https://admin.example.test');await page.getByLabel('Kegunaan',{exact:true}).fill('Service IDs');await page.getByLabel('Cookie header (name=value; name=value)',{exact:true}).fill('session=private-cookie');await page.getByRole('button',{name:'Simpan akses privat',exact:true}).click();await expect(page.locator('#workspace-result')).toContainText('Tersimpan');expect(f.commands.some((c:any)=>c.action==='turn'&&c.text?.includes('private-cookie'))).toBe(false);expect(f.commands.find((c:any)=>c.operation?.action==='backend.put')).toMatchObject({agentId:'vps-01',operation:{projectId:'demo',cookie:'session=private-cookie'}});await expect(page.getByLabel('Cookie header (name=value; name=value)',{exact:true})).toHaveValue('');
  await page.screenshot({path:'test-results/workspace-access-'+test.info().project.name+'.png',fullPage:true});
+});
+
+
+test('shows provisioning failure and reads an existing receipt after reopening without repeating apply',async({page})=>{
+ const f=await setup(page,{multiAgent:true}),id=randomUUID();
+ f.operations.set(id,{id,agentId:'vps-01',status:'failed',result:{ok:false,code:'GIT_AUTH_FAILED'}});
+ await page.evaluate(id=>localStorage.setItem('kids.workspace.operation',JSON.stringify({id,agentId:'vps-01'})),id);
+ await page.locator('#add-project').click();await page.getByRole('button',{name:'Periksa penyiapan terakhir'}).click();
+ await expect(page.locator('#workspace-result')).toContainText('Akses GitHub ditolak');await expect(page.locator('#workspace-form button[type=submit]')).toBeDisabled();
+ await page.locator('[data-close="workspace-dialog"]').click();await page.locator('#add-project').click();await page.getByRole('button',{name:'Periksa penyiapan terakhir'}).click();
+ await expect(page.locator('#workspace-result')).toContainText('GIT_AUTH_FAILED');expect(f.commands.filter((c:any)=>c.operation?.action==='project.apply')).toHaveLength(0);expect(f.errors).toEqual([]);
+ await page.screenshot({path:'test-results/workspace-failure-'+test.info().project.name+'.png',fullPage:true});
 });

@@ -10,6 +10,7 @@ import { miniCommandSchema,type MiniCommand,type MiniPacket,type TerminalRequest
 import { MiniRuntime } from '../apps/agent/src/mini-runtime.js';
 import { prepareGit,git,gitSnapshot,safeGitFile } from '../apps/agent/src/mini-git.js';
 import type { ScriptRegistry } from '../apps/agent/src/script-registry.js';
+import {CodexRpcError} from '../apps/agent/src/mini-rpc.js';
 import type { NativeRpc } from '../apps/agent/src/mini-rpc.js';
 import { installMiniApp } from '../apps/controller/src/mini-app.js';
 import { controllerConfigSchema } from '../apps/controller/src/config.js';
@@ -156,6 +157,18 @@ describe('Mini App native session boundaries',()=>{
   });
 });
 describe('native workspace tools',()=>{
+  it('keeps persistent process mutations behind coding approval and emits sanitized RPC diagnostics',async()=>{
+    const f=await runtimeFixture(),execute=vi.fn(async()=>({ok:true,code:'OK',data:{persistent:true}}));f.runtime.workspaces={execute,describe:()=>[]} as any;
+    await f.runtime.execute(f.command('turn',{mode:'discuss',text:'Bekijk alleen'}));
+    f.notify('item/tool/call',{threadId:'thread-1',tool:'workspace',arguments:{action:'process.stop',name:'dev'}},'p1');await vi.waitFor(()=>expect(f.answer).toHaveBeenCalledWith('p1',expect.objectContaining({success:false})));expect(execute).not.toHaveBeenCalled();
+    f.notify('turn/completed',{turn:{id:'turn-1',status:'completed'}});
+    await f.runtime.execute(f.command('turn',{mode:'code',text:'Stop dev'}));f.notify('item/tool/call',{threadId:'thread-1',tool:'workspace',arguments:{action:'process.stop',name:'dev'}},'p2');
+    await vi.waitFor(()=>expect(events(f.runtime.packets()).some(e=>e.kind==='approval')).toBe(true));expect(execute).not.toHaveBeenCalled();
+    const approval=events(f.runtime.packets()).find(e=>e.kind==='approval');await f.runtime.execute(f.command('approval',{approvalId:approval.data.id,accept:true}));expect(execute).toHaveBeenCalledOnce();
+    f.notify('turn/completed',{turn:{id:'turn-1',status:'completed'}});f.call.mockRejectedValueOnce(new CodexRpcError('turn/start',-32000,'POLICY_OR_PERMISSION'));
+    await f.runtime.execute(f.command('turn',{mode:'discuss',text:'Read only'}));expect(events(f.runtime.packets()).find(e=>e.data.code==='CODEX_RPC_FAILED')?.data.diagnostic).toEqual({method:'turn/start',rpcCode:-32000,reason:'POLICY_OR_PERMISSION'});
+  });
+
   it('refreshes project backend metadata every turn without exposing secrets or changing Dad messages',async()=>{
     const f=await runtimeFixture();let connections:any[]=[];const describe=vi.fn((project:string)=>{expect(project).toBe('demo');return connections;});f.runtime.workspaces={describe}as any;
     const text='Berapa rental hari ini?';await f.runtime.execute(f.command('turn',{mode:'discuss',text}));

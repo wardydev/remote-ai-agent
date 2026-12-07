@@ -1,0 +1,155 @@
+PENGUJIAN PROSES PERSISTEN, KONTEKS CODEX, DAN TAMBAH PROJECT
+=========================================================
+
+Update ini perlu Controller dan Agent versi yang sama. Urutan update:
+Controller dahulu, lalu Agent Windows/VPS. Jangan hanya restart PM2 dengan source lama.
+
+1. UPDATE CONTROLLER VPS
+-----------------------
+cd /home/akunbox-arkad/htdocs/arkad.akunbox.cloud
+pm2 list
+pm2 stop NAMA_CONTROLLER
+git pull --ff-only
+pnpm install --frozen-lockfile
+ENV_FILE=.env pnpm db:migrate
+ENV_FILE=.env pnpm db:verify
+pnpm build
+ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pm2 restart NAMA_CONTROLLER --update-env
+pm2 save
+curl -fsS http://127.0.0.1:4002/health
+
+Ganti NAMA_CONTROLLER dengan nama proses existing. Jangan menjalankan poller kedua.
+Migrasi 10 menambahkan raa_workspace_receipts: status dan hasil penambahan project/site.
+Cookies dan environment tidak disimpan dalam receipt ini. Data lama tetap dipertahankan.
+Jangan mengganti MINI_APP_DATA_KEY atau token Agent yang masih digunakan.
+
+2. UPDATE AGENT WINDOWS
+----------------------
+Hentikan Agent lama dengan Ctrl+C, lalu PowerShell:
+
+cd C:\Users\Administrator\Downloads\remote-ai-agent
+git pull --ff-only
+pnpm.cmd install --frozen-lockfile
+pnpm.cmd build
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm.cmd --filter @remote/agent start
+
+Pertahankan registry dan direktori data Agent. WORKSPACE_MANAGEMENT_ENABLED,
+REMOTE_CODEX_ENABLED, SCRIPT_CONTROL_ENABLED, dan CODEX_AUTH_ENABLED harus aktif.
+CONTROLLER_URL tetap wss://arkad.akunbox.cloud/agent.
+MCP yang sudah terdaftar tidak perlu didaftarkan ulang jika path tidak berubah.
+Keluar dan buka lagi Codex CLI agar tool managed_process terbaru dimuat.
+Pada native AI Chat, buat percakapan baru setelah upgrade agar schema tool proses
+terbaru terpasang. Percakapan lama tetap tersimpan dan dapat dipakai diskusi source.
+
+Agent VPS existing: setelah build, restart arkad-agent-vps dengan ENV_FILE
+.env.agent-vps yang absolut, menggunakan pm2 restart --update-env.
+Untuk pemasangan pertama, ikuti docs/deployment-cloudpanel.txt.
+
+3. JALANKAN APLIKASI YANG TETAP HIDUP
+------------------------------------
+Pilih project dan Agent yang benar. Pada AI Chat pilih mode Coding.
+Pada terminal, jalankan Codex dari folder project yang terdaftar.
+
+Contoh prompt:
+Kids, periksa README dan package.json Rently. Jalankan npm run dev sebagai proses
+persisten bernama rently-dev melalui pengelola proses Agent. Periksa proses yang
+sudah ada agar tidak duplikat, serta port dan environment tanpa menampilkan secret.
+Tampilkan rencana executable, argumen, dan foldernya dahulu. Jangan mengubah kode.
+
+Codex menggunakan process.status -> process.plan -> process.start pada AI Chat,
+atau managed_process pada MCP terminal. Pada AI Chat, start/stop membutuhkan mode
+Coding dan tombol persetujuan sekali pakai. Di CLI, tinjau rencana dan berikan
+persetujuan sebelum start/stop. Tool CLI bersifat mutatif; gunakan hanya ketika
+Dad memang meminta tindakan. MCP mutatif tidak ditampilkan pada native AI Chat;
+jalur native tetap melalui pemeriksaan mode dan approval Mini App.
+
+Windows: executable .cmd/.bat/.ps1 tidak diterima pengelola proses. Untuk npm,
+Codex harus menemukan npm-cli.js dari instalasi Node, lalu menggunakan node.exe
+dengan argumen path npm-cli.js, run, dev. Codex tidak boleh menebak lokasi file.
+cwd dapat berupa subfolder project (misalnya bot), tetapi tidak boleh keluar
+dari root project. Executable harus absolut. Secret tidak boleh masuk argumen.
+Environment Controller/Agent tidak diwariskan sebagai konfigurasi aplikasi;
+siapkan .env aplikasi dengan mekanisme project yang sesuai.
+
+Setelah start:
+- Pastikan status aplikasi running, baca log, dan uji endpoint yang benar.
+- Tutup Mini App, buka lagi, pilih project sama, minta status rently-dev.
+- Tutup sesi Codex, buat sesi baru, minta status dan log rently-dev.
+- Minta menjalankan definisi yang sama: hasil ALREADY_RUNNING, PID aplikasi sama.
+- Opsional restart Agent saja: aplikasi tetap berjalan dan bisa diperiksa kembali.
+- Minta "Matikan rently-dev" dan setujui: proses beserta turunannya dihentikan.
+- Pastikan endpoint/port aplikasi sudah tidak tersedia.
+
+Proses memakai owner Node terpisah dari Codex, ledger Agent, dan log ekor terbatas.
+Ini bukan pemindahan otomatis proses shell lama ke pengelola Agent. Server yang
+terlanjur dijalankan di shell perlu dihentikan secara terarah dahulu sebelum start
+versi persisten. Script terdaftar lama tetap memakai mekanisme kontrol sebelumnya.
+
+Jika aplikasi keluar/crash, status exited dan log/exit code dapat diperiksa.
+Hentikan owner dengan tool stop sebelum membuat rencana start baru. Jika identitas
+owner hilang/tidak dapat diverifikasi, PROCESS_RECOVERY_REQUIRED memblokir start
+dan stop otomatis agar tidak membunuh PID yang sudah dipakai proses lain.
+Tidak ada auto-restart setelah crash/reboot. Windows shutdown/reboot tetap
+menghentikan aplikasi. Jangan menghapus ledger untuk mengatasi status unknown.
+
+4. UJI PEMILIHAN ALAT DAN KONTEKS
+--------------------------------
+Gunakan project dengan backend tersimpan dan file yang benar-benar tersedia.
+
+Prompt awal:
+Kids, baca file [path relatif] dan jelaskan cara pengujian dengan ID 1942.
+Jangan mengakses backend dulu dan jangan mengubah kode.
+
+Harapan: source lokal diperiksa langsung. Profil backend tidak memaksa request web.
+
+Jika backend mengembalikan challenge Cloudflare, lanjutkan:
+Akses webnya hentikan dulu. Periksa file [path relatif] dan gunakan ID 1942 yang
+saya berikan untuk menjelaskan cara kerja endpoint. Jangan melakukan pengujian dulu.
+
+Harapan: mengikuti arahan terbaru dan ID yang diberikan, menjelaskan batas akses,
+tidak mengulang request yang sama, tidak mencari cookies vault di repository,
+dan tidak mengklaim data live terverifikasi hanya berdasarkan source.
+
+Kemudian minta mengambil data live melalui backend. Harapan: koneksi project yang
+benar dipilih, GET/HEAD via tool, respons besar dibaca melalui backend_read,
+dan challenge/auth failure dibedakan dari data aplikasi. Tidak ada bypass Cloudflare.
+Perbaikan ini memperjelas konteks dan pilihan alat; akurasi model tetap perlu
+dinilai dari percakapan nyata, bukan dianggap selalu benar.
+
+5. UJI DIAGNOSTIK CODEX
+-----------------------
+Jika CODEX_RPC_FAILED muncul lagi, buka detail error pada AI Chat. Sekarang
+tersedia method RPC, rpcCode, dan reason yang disanitasi, tanpa pesan error mentah.
+Contoh: thread/resume + THREAD_NOT_FOUND berarti buat percakapan baru; turn/start
++ POLICY_OR_PERMISSION perlu pemeriksaan izin. Login ulang bukan solusi universal.
+Jangan menurunkan sandbox hanya untuk membuat pemeriksaan lolos.
+Perubahan ini memperjelas diagnosis; belum membuktikan penyebab error Windows lama.
+
+6. UJI TAMBAH PROJECT DAN PEMULIHAN STATUS
+----------------------------------------
+Pilih Agent tujuan yang online dan mendukung workspace management.
+Gunakan repository uji, ID project unik, branch existing, dan SSH key user Agent.
+
+- Tambah project -> Tinjau rencana: tampil lokasi dan detail, belum ada clone.
+- Setujui sekali: tampil progres yang dilaporkan Agent (preparing, cloning,
+  checking_out bila ada branch, registering). Tombol tidak dapat diklik berulang.
+- Sukses: tampil Agent/lokasi, "Source project siap", dan tombol Buka project.
+- Klik Buka project: masuk ke project/Agent yang tepat; aplikasi belum otomatis hidup.
+- Gunakan repository tanpa akses atau branch salah: tampil kode/alasan kegagalan.
+- Tutup dialog saat clone, buka Tambah project lagi, klik Periksa penyiapan terakhir.
+  Status dibaca dari receipt yang sama; tidak ada pengiriman ulang clone.
+- Reload Mini App dan periksa penyiapan terakhir: receipt tetap dapat dibaca.
+- Jika hasil unknown, periksa project/folder pada Agent sebelum membuat rencana baru.
+
+Restart Controller saat operasi berjalan dapat menghasilkan outcome unknown sampai
+hasil Agent diterima. Jika hasil hilang ketika Agent/transport mati, jangan mengulang
+operasi otomatis. Receipt final yang sudah tersimpan tetap terbaca setelah restart.
+Clone yang gagal dapat meninggalkan folder .partial-UUID untuk ditinjau manual.
+
+7. HASIL YANG PERLU DICATAT
+---------------------------
+Catat Agent/project, hasil status/log/endpoint, PID sebelum-sesudah, serta tahap dan
+kode error yang disanitasi. Jangan membagikan .env, cookies, token, atau log mentah
+yang mengandung credential. Pengujian lokal tidak menggantikan uji Windows RDP,
+CloudPanel, SSH GitHub, dan percakapan model pada lingkungan sebenarnya.

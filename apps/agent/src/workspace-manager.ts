@@ -1,3 +1,4 @@
+import {ManagedProcesses} from './managed-process.js';
 import {BackendDocuments,BACKEND_DOWNLOAD_BYTES} from './backend-documents.js';
 import {spawn} from 'node:child_process';
 import {randomUUID,randomBytes,createHash} from 'node:crypto';
@@ -16,11 +17,11 @@ export type CommandRunner=(executable:string,args:string[],options?:{cwd?:string
 /** No shell interpolation. Never return raw stderr, which may contain credential data. */
 export const runCommand:CommandRunner=(executable,args,options={})=>new Promise((resolve,reject)=>{
  const child=spawn(executable,args,{cwd:options.cwd,env:{...process.env,GIT_TERMINAL_PROMPT:'0'},shell:false,windowsHide:true,stdio:['pipe','pipe','pipe']});
- const chunks:Buffer[]=[];let outputBytes=0,failed=false;const fail=(code:string)=>{if(failed)return;failed=true;clearTimeout(timer);child.kill();reject(new Error(code));};
+ const chunks:Buffer[]=[];let outputBytes=0,failed=false,stderr='';const fail=(code:string)=>{if(failed)return;failed=true;clearTimeout(timer);child.kill();reject(new Error(code));};
  const timer=setTimeout(()=>fail('OPERATION_TIMEOUT_NO_RETRY'),options.timeout??30000);timer.unref();
- child.on('error',()=>{clearTimeout(timer);fail('EXECUTABLE_UNAVAILABLE');});child.stdin.on('error',()=>{});child.stderr.on('data',()=>{});
+ child.on('error',()=>{clearTimeout(timer);fail('EXECUTABLE_UNAVAILABLE');});child.stdin.on('error',()=>{});child.stderr.on('data',(chunk:Buffer)=>{if(executable==='git')stderr=(stderr+chunk.toString()).slice(-8192);});
  child.stdout.on('data',(b:Buffer)=>{if(failed)return;outputBytes+=b.length;if(outputBytes>(options.limit??262144)){fail(options.limitCode??'RESPONSE_TOO_LARGE');return;}chunks.push(b);});
- child.on('close',code=>{clearTimeout(timer);if(!failed){if(code===0)resolve(Buffer.concat(chunks,outputBytes).toString());else reject(new Error((code!==null?options.exitCodes?.[code]:undefined)??'PROCESS_FAILED'));}});child.stdin.end(options.stdin);
+ child.on('close',code=>{clearTimeout(timer);if(!failed){if(code===0)resolve(Buffer.concat(chunks,outputBytes).toString());else{const gitCode=executable!=='git'?undefined:/permission denied|authentication failed|could not read username|publickey/i.test(stderr)?'GIT_AUTH_FAILED':/repository.*not found/i.test(stderr)?'GIT_REPOSITORY_NOT_FOUND':/pathspec|remote branch.*not found|invalid reference/i.test(stderr)?'GIT_BRANCH_NOT_FOUND':/could not resolve|unable to access|connection.*(?:failed|timed out)/i.test(stderr)?'GIT_NETWORK_FAILED':undefined;reject(new Error((code!==null?options.exitCodes?.[code]:undefined)??gitCode??'PROCESS_FAILED'));}}});child.stdin.end(options.stdin);
 });
 const within=(root:string,file:string)=>{const rel=path.relative(root,file);return rel===''||(!rel.startsWith('..'+path.sep)&&rel!=='..'&&!path.isAbsolute(rel));};
 export function backendUrl(origin:string,relative:string):string {
@@ -30,8 +31,10 @@ export function backendUrl(origin:string,relative:string):string {
 function safeCode(error:unknown){return error instanceof Error&&/^[A-Z0-9_]{1,80}$/.test(error.message)?error.message:'WORKSPACE_OPERATION_FAILED';}
 export class WorkspaceManager {
  private chain=Promise.resolve();
+ private progress?:(stage:string)=>void;
  private readonly documents=new BackendDocuments();
  changed?:()=>void;
+ processes?:ManagedProcesses;
  constructor(readonly registry:ScriptRegistry,private ledger:Journal,private vault:CredentialVault,readonly root:string,private options:{cloudpanel?:boolean;clpctl?:string;run?:CommandRunner;allowedRoots?:string[];platform?:string;homeRoot?:string}={}){}
  private run:CommandRunner=(exe,args,opts)=> (this.options.run??runCommand)(exe,args,opts);
  private profiles(projectId:string):Profile[]{if(!this.registry.project(projectId))throw new Error('UNKNOWN_PROJECT');return this.ledger.workflow('backends:'+projectId)??[];}
@@ -42,14 +45,16 @@ export class WorkspaceManager {
   if(![root,...sites,...extras].some(base=>within(base,canonical)))throw new Error('WORKSPACE_PATH_DENIED');
   if(!(await lstat(canonical)).isDirectory())throw new Error('WORKSPACE_NOT_DIRECTORY');return canonical;
  }
- async execute(raw:WorkspaceRequest):Promise<WorkspaceResult>{
+ async execute(raw:WorkspaceRequest,onProgress?:(stage:string)=>void):Promise<WorkspaceResult>{
   const request=workspaceRequestSchema.parse(raw);if(request.expiresAt<Date.now()||request.expiresAt>Date.now()+300000)return{id:request.id,ok:false,code:'REQUEST_EXPIRED'};
   // Serialize mutations and record before effects. Interrupted operations are never retried.
   const work=this.chain.then(async()=>{
    const key='workspace:request:'+request.id,old=this.ledger.workflow(key),fingerprint=createHash('sha256').update(JSON.stringify(request)).digest('hex');if(old&&old.fingerprint!==fingerprint)return{id:request.id,ok:false,code:'REQUEST_ID_CONFLICT'};if(old)return old.status==='finished'?old.result:{id:request.id,ok:false,code:'OPERATION_INTERRUPTED_NO_RETRY'};
    this.ledger.workflow(key,{status:'started',fingerprint,action:request.operation.action,at:Date.now()});
+   this.progress=stage=>{try{onProgress?.(stage);}catch{/* Progress transport must not abort an authorized operation. */}};this.progress('preparing');
    let result:WorkspaceResult;
    try{result={id:request.id,ok:true,code:'OK',data:await this.perform(request.operation)};if(Buffer.byteLength(JSON.stringify(result))>13000)result={id:request.id,ok:false,code:'RESPONSE_TOO_LARGE'};}catch(error){result={id:request.id,ok:false,code:safeCode(error)};}
+   this.progress=undefined;
    // Store no cookie, environment content or raw response in the audit receipt.
    const sensitive=['backend.request','backend.read','backend.list'].includes(request.operation.action);
    this.ledger.workflow(key,{status:'finished',fingerprint,result:sensitive?{...result,data:undefined,code:result.ok?'READ_COMPLETED_REPEAT_WITH_NEW_ID':result.code}:result,at:Date.now()});return result;
@@ -66,6 +71,14 @@ export class WorkspaceManager {
   const target=path.resolve(project.destination),parent=await this.allowed(path.dirname(target));if(path.join(parent,path.basename(target))!==target)throw new Error('WORKSPACE_PATH_DENIED');return target;
  }
  private async perform(operation:WorkspaceAction):Promise<unknown>{
+  if(operation.action.startsWith('process.')){
+   if(!this.processes)throw new Error('MANAGED_PROCESSES_UNAVAILABLE');
+   if(operation.action==='process.plan')return this.processes.plan(operation.projectId,operation);
+   if(operation.action==='process.start')return this.processes.start(operation.projectId,operation.reviewId);
+   if(operation.action==='process.stop')return this.processes.stop(operation.projectId,operation.name);
+   if(operation.action==='process.logs')return this.processes.logs(operation.projectId,operation.name);
+   if(operation.action==='process.status')return operation.name?this.processes.status(operation.projectId,operation.name):this.processes.list(operation.projectId);
+  }
   if(operation.action==='status')return{root:this.root,cloudpanel:this.options.cloudpanel??false,projects:this.registry.snapshot.projects};
   if(operation.action==='project.plan'){
    if(this.registry.project(operation.project.id))throw new Error('PROJECT_EXISTS');if(operation.project.branch?.includes('..'))throw new Error('INVALID_BRANCH');const destination=await this.destination(operation.project);
@@ -76,13 +89,13 @@ export class WorkspaceManager {
    const review=this.takeReview(operation.reviewId,'project.plan'),op=review.operation as Extract<WorkspaceAction,{action:'project.plan'}>,project=op.project;
    if(this.registry.project(project.id))throw new Error('PROJECT_EXISTS');const destination=await this.destination(project);
    if(project.source==='github'){
-    const partial=destination+'.partial-'+randomUUID();await this.run('git',['clone','--',this.github(project.location),partial],{timeout:120000});
-    if(project.branch){if(project.branch.includes('..')||project.branch.startsWith('-'))throw new Error('INVALID_BRANCH');await this.run('git',['-C',partial,'checkout',project.branch],{timeout:30000});}
+    this.progress?.('cloning');const partial=destination+'.partial-'+randomUUID();await this.run('git',['clone','--',this.github(project.location),partial],{timeout:120000});
+    if(project.branch){this.progress?.('checking_out');if(project.branch.includes('..')||project.branch.startsWith('-'))throw new Error('INVALID_BRANCH');await this.run('git',['-C',partial,'checkout',project.branch],{timeout:30000});}
     try{await access(destination);throw new Error('DESTINATION_EXISTS');}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
     const sites:Array<{root:string;user:string}>=this.ledger.workflow('workspace:site-owners')??[];const site=sites.find(s=>within(s.root,destination));if(site)await this.run('chown',['-R','--',`${site.user}:${site.user}`,partial]);
     await rename(partial,destination);
    }
-   this.registry.registerProject({id:project.id,name:project.name,path:destination});this.changed?.();
+   this.progress?.('registering');this.registry.registerProject({id:project.id,name:project.name,path:destination});this.changed?.();
    let runtime='unknown';try{const pkg=JSON.parse(await readFile(path.join(destination,'package.json'),'utf8'));runtime='node';return{projectId:project.id,path:destination,codeReady:true,runtimeReady:false,runtime,scripts:Object.keys(pkg.scripts??{})};}catch{}
    try{await access(path.join(destination,'composer.json'));runtime='php';}catch{}
    return{projectId:project.id,path:destination,codeReady:true,runtimeReady:false,runtime};
@@ -127,7 +140,8 @@ export class WorkspaceManager {
    const redact=(value:string)=>{for(const secret of [cookie,...cookie.split(';').map(v=>v.slice(v.indexOf('=')+1).trim())].filter(v=>v.length>=4))for(const variant of [secret,encodeURIComponent(secret),Buffer.from(secret).toString('base64')])value=value.split(variant).join('[REDACTED]');return redactText(value);};
    const body=redact(output.slice(0,redirectMarker>=0?redirectMarker:marker).replace(/^set-cookie:.*$/gmi,'Set-Cookie: [REDACTED]'));
    const document=this.documents.put({projectId:operation.projectId,connectionId:profile.id,version:profile.version,url,status,body,redact});
-   return{...document,...(location?{location}:{})};
+   const challenge=/cf-chl-|challenge-platform|just a moment[\s\S]{0,1000}cloudflare|enable javascript and cookies/i.test(body);
+   return{...document,...(location?{location}:{}),...(challenge?{accessIssue:{code:'BACKEND_CHALLENGE',guidance:'This response is a browser challenge, not service data. Do not retry the same request unchanged. Follow Dad’s requested local file/ID alternative, or report that this route needs another authorized access method.'}}:{})};
   }
   if(operation.action==='site.plan'){
    if(!this.options.cloudpanel||(this.options.platform??process.platform)!=='linux')throw new Error('CLOUDPANEL_UNAVAILABLE');
@@ -145,9 +159,9 @@ export class WorkspaceManager {
    if(s.runtime==='node')args.push(`--nodejsVersion=${s.version}`,`--appPort=${s.port}`);
    if(s.runtime==='php')args.push(`--phpVersion=${s.version}`,'--vhostTemplate=Generic');
    if(s.runtime==='proxy')args.push(`--reverseProxyUrl=http://127.0.0.1:${s.port}`);
-   await this.run(cli,args,{timeout:120000});
+   this.progress?.('creating_site');await this.run(cli,args,{timeout:120000});
    const documentRoot=await realpath(path.join(this.options.homeRoot??'/home',s.siteUser,'htdocs',s.domain)),roots:string[]=this.ledger.workflow('workspace:site-roots')??[];this.ledger.workflow('workspace:site-roots',[...new Set([...roots,documentRoot])]);const owners:Array<{root:string;user:string}>=this.ledger.workflow('workspace:site-owners')??[];this.ledger.workflow('workspace:site-owners',[...owners,{root:documentRoot,user:s.siteUser}]);
-   let httpsReady=false;try{await this.run(cli,['lets-encrypt:install:certificate',`--domainName=${s.domain}`],{timeout:120000});httpsReady=true;}catch{/* Site exists; never repeat site creation because certificate failed. */}
+   this.progress?.('issuing_certificate');let httpsReady=false;try{await this.run(cli,['lets-encrypt:install:certificate',`--domainName=${s.domain}`],{timeout:120000});httpsReady=true;}catch{/* Site exists; never repeat site creation because certificate failed. */}
    return{domain:s.domain,documentRoot,siteUser:s.siteUser,siteCreated:true,httpsReady,runtimeReady:false,next:'Register this existing folder or clone into a new subdirectory. Run app as the CloudPanel site user and review document root before publishing.'};
   }
  }

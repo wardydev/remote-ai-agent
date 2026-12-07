@@ -9,6 +9,11 @@ export const backendReadOptionsSchema=z.object(backendReadFields).strict();
 export type BackendReadOptions=z.infer<typeof backendReadOptionsSchema>;
 export const workspaceActionSchema=z.discriminatedUnion('action',[
  z.object({action:z.literal('status')}).strict(),
+ z.object({action:z.literal('process.plan'),projectId:id,name:id,executable:z.string().min(1).max(1000),args:z.array(z.string().max(1024)).max(32),cwd:z.string().max(1000).optional()}).strict(),
+ z.object({action:z.literal('process.start'),projectId:id,reviewId:z.string().uuid()}).strict(),
+ z.object({action:z.literal('process.stop'),projectId:id,name:id}).strict(),
+ z.object({action:z.literal('process.status'),projectId:id,name:id.optional()}).strict(),
+ z.object({action:z.literal('process.logs'),projectId:id,name:id}).strict(),
  z.object({action:z.literal('project.plan'),project:projectInputSchema}).strict(),
  z.object({action:z.literal('project.apply'),reviewId:z.string().uuid()}).strict(),
  z.object({action:z.literal('environment.put'),projectId:id,content:z.string().min(1).max(6000),replace:z.boolean().default(false)}).strict(),
@@ -27,3 +32,5 @@ export type WorkspaceAction=z.infer<typeof workspaceActionSchema>;
 export type WorkspaceRequest=z.infer<typeof workspaceRequestSchema>;
 export type WorkspaceResult=z.infer<typeof workspaceResultSchema>;
 export type BackendProfile=z.infer<typeof backendProfileSchema>;
+
+export const workspaceProgressSchema=z.object({id:z.string().uuid(),stage:z.enum(['preparing','cloning','checking_out','registering','creating_site','issuing_certificate'])}).strict();

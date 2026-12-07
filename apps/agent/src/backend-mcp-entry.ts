@@ -9,5 +9,5 @@ const lines=createInterface({input:process.stdin,crlfDelay:Infinity});
 lines.on('line',line=>{
  if(Buffer.byteLength(line)>65536||pending>=8){process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:null,error:{code:-32600,message:'Request limit exceeded'}})+'\n');return;}
  let message:unknown;try{message=JSON.parse(line);}catch{process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Parse error'}})+'\n');return;}
- pending++;void mcpResponse(message,operation=>callBackendBridge(file,cwd,operation)).then(value=>{if(value)process.stdout.write(JSON.stringify(value)+'\n');}).catch(()=>{const id=(message as any)?.id;if(id!==undefined)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result:{content:[{type:'text',text:'BACKEND_MCP_UNAVAILABLE'}],isError:true}})+'\n');}).finally(()=>pending--);
+ pending++;void mcpResponse(message,operation=>callBackendBridge(file,cwd,operation),{allowProcessMutations:process.env.ARKAD_MCP_ALLOW_PROCESS_MUTATIONS!=='false'}).then(value=>{if(value)process.stdout.write(JSON.stringify(value)+'\n');}).catch(()=>{const id=(message as any)?.id;if(id!==undefined)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result:{content:[{type:'text',text:'BACKEND_MCP_UNAVAILABLE'}],isError:true}})+'\n');}).finally(()=>pending--);
 });

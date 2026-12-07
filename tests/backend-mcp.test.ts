@@ -41,10 +41,22 @@ describe('local backend bridge and Codex MCP',()=>{
   const f=await fixture();await f.bridge.close();expect(await callBackendBridge(f.bridge.file,f.project,{action:'connections'})).toMatchObject({ok:false,code:'BACKEND_MCP_AGENT_UNAVAILABLE'});
   const bridge=await startBackendBridge(f.registry,f.manager,f.dir,'123');cleanup.push(()=>bridge.close());expect(bridge.file).toBe(bridgeFile(f.dir));expect((await callBackendBridge(bridge.file,f.project,{action:'connections'})).ok).toBe(true);
  });
- it('exposes safe metadata in tool discovery, refreshes it, and rejects mutation tools',async()=>{
+ it('routes CLI process tools only to the startup project and rejects project overrides',async()=>{
+  const f=await fixture(),status=vi.fn(async(projectId:string,name:string)=>({projectId,name,status:'running'}));f.manager.processes={status} as any;
+  const call=(op:any)=>callBackendBridge(f.bridge.file,f.project,op);
+  const result:any=await mcpResponse({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'managed_process',arguments:{action:'process.status',name:'dev'}}},call);
+  expect(result.result.isError).toBe(false);expect(status).toHaveBeenCalledWith('demo','dev');
+  const denied:any=await mcpResponse({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'managed_process',arguments:{action:'process.stop',projectId:'other',name:'dev'}}},call);expect(denied.error.code).toBe(-32602);expect(status).toHaveBeenCalledOnce();
+ });
+ it('does not expose process mutations through MCP in native Mini App chats',async()=>{
+  const call=vi.fn(async()=>({ok:true,code:'OK',data:{instructions:'context'}}));
+  const list:any=await mcpResponse({jsonrpc:'2.0',id:1,method:'tools/list'},call,{allowProcessMutations:false});expect(list.result.tools.some((t:any)=>t.name==='managed_process')).toBe(false);
+  call.mockClear();const denied:any=await mcpResponse({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'managed_process',arguments:{action:'process.stop',name:'dev'}}},call,{allowProcessMutations:false});expect(denied.error.code).toBe(-32602);expect(call).not.toHaveBeenCalled();
+ });
+ it('exposes safe metadata in tool discovery, refreshes it, and rejects backend mutations',async()=>{
   const f=await fixture(),call=(op:any)=>callBackendBridge(f.bridge.file,f.project,op);
   const init:any=await mcpResponse({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18'}},call);expect(init.result.capabilities.tools).toEqual({});
-  const list:any=await mcpResponse({jsonrpc:'2.0',id:2,method:'tools/list'},call);expect(list.result.tools.map((t:any)=>t.name)).toEqual(['backend_read','backend_connections','backend_request']);expect(JSON.stringify(list)).toContain('rently-backend');expect(JSON.stringify(list)).not.toContain('synthetic-private-cookie');
+  const list:any=await mcpResponse({jsonrpc:'2.0',id:2,method:'tools/list'},call);expect(list.result.tools.map((t:any)=>t.name)).toEqual(['managed_process','backend_read','backend_connections','backend_request']);expect(JSON.stringify(list)).toContain('rently-backend');expect(JSON.stringify(list)).not.toContain('synthetic-private-cookie');
   const request:any=await mcpResponse({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'backend_request',arguments:{connectionId:'rently-backend',path:'/reports'}}},call);expect(request.result.isError).toBe(false);
   const denied:any=await mcpResponse({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'backend_request',arguments:{connectionId:'rently-backend',path:'/',method:'POST'}}},call);expect(denied.error.code).toBe(-32602);
   const extra:any=await mcpResponse({jsonrpc:'2.0',id:5,method:'tools/call',params:{name:'backend_connections',arguments:{projectId:'other'}}},call);expect(extra.error.code).toBe(-32602);

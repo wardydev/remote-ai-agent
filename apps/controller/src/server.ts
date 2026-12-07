@@ -101,6 +101,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         if (Math.abs(Date.now() - Date.parse(event.timestamp)) > 120_000) {
           ws.close(1008, 'Stale timestamp'); return;
         }
+        if(event.type==='workspace.progress'){if(registered&&sockets.get(agentId)===ws)void workspaces.progress(agentId,event.payload.id,event.payload.stage).catch(()=>app.log.warn('Workspace progress persistence unavailable'));return;}
         if(event.type==='workspace.result'){if(registered&&sockets.get(agentId)===ws)void workspaces.result(agentId,event.payload).catch(()=>app.log.error('Workspace result persistence unavailable'));return;}
         if(event.type==='inspection.result'){if(agentId===config.AGENT_ID&&registered&&sockets.get(agentId)===ws)inspection?.result(event.payload);return;}
         if (event.type === 'agent.register') {

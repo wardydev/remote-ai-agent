@@ -1,4 +1,4 @@
-import {workspaceRequestSchema,workspaceResultSchema} from './workspace.js';
+import {workspaceRequestSchema,workspaceResultSchema,workspaceProgressSchema} from './workspace.js';
 export * from './workspace.js';
 export * from './stream-sender.js';
 import { miniCommandSchema,miniPacketSchema,miniAckSchema,terminalRequestSchema,terminalFrameSchema } from './mini.js';
@@ -72,7 +72,7 @@ const envelope = {
   agentId: agentIdSchema,
   timestamp: z.string().datetime(),
 };
-export const agentEventSchema = z.discriminatedUnion('type', [z.object({...envelope,type:z.literal('workspace.result'),payload:workspaceResultSchema}).strict(),z.object({...envelope,type:z.literal('mini.terminal.frame'),payload:terminalFrameSchema}).strict(),z.object({...envelope,type:z.literal('mini.packet'),payload:miniPacketSchema}).strict(),z.object({...envelope,type:z.literal('inspection.result'),payload:inspectionResultSchema}).strict(),
+export const agentEventSchema = z.discriminatedUnion('type', [z.object({...envelope,type:z.literal('workspace.progress'),payload:workspaceProgressSchema}).strict(),z.object({...envelope,type:z.literal('workspace.result'),payload:workspaceResultSchema}).strict(),z.object({...envelope,type:z.literal('mini.terminal.frame'),payload:terminalFrameSchema}).strict(),z.object({...envelope,type:z.literal('mini.packet'),payload:miniPacketSchema}).strict(),z.object({...envelope,type:z.literal('inspection.result'),payload:inspectionResultSchema}).strict(),
   z.object({...envelope,type:z.literal('credential.result'),payload:credentialResultSchema}).strict(),
   z.object({ ...envelope, type: z.literal('agent.register'), payload: z.object({
     agentVersion: z.literal('0.1.0'), metrics: metricsSchema,

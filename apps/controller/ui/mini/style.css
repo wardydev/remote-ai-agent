@@ -13,4 +13,6 @@
 body.terminal-mode{overscroll-behavior:none;overflow:hidden}.terminal-mode .shell{position:fixed;inset:0;max-width:none;height:var(--app-height,100dvh)}
 #workspace-form{display:flex;flex-direction:column;gap:14px}#workspace-form label{display:flex;flex-direction:column;gap:7px;font-size:14px;color:var(--muted)}#workspace-form input,#workspace-form select,#workspace-form textarea{width:100%;padding:12px;color:var(--text);background:#142021;border:1px solid #35473f;border-radius:8px;font:inherit}#workspace-form [hidden]{display:none}#workspace-result pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;max-height:38vh;overflow:auto}#project-picker>.button-row{margin-bottom:24px;flex-wrap:wrap}#workspace-dialog{width:min(620px,calc(100vw - 24px));max-height:90dvh;overflow:auto}.toolbar{flex-wrap:wrap}
 
-#workspace-dialog .dialog-heading{position:sticky;top:-32px;z-index:2;background:#192426;padding:12px 0}#workspace-result{padding-top:14px;line-height:1.6}
+#workspace-dialog .dialog-heading{position:sticky;top:0;z-index:2;background:#192426;padding:12px 0}#workspace-result{padding-top:14px;line-height:1.6}
+
+#workspace-result{overflow-wrap:anywhere}#workspace-result>.primary{margin-top:12px;min-height:44px}#workspace-dialog .dialog-heading h2{margin:0}#workspace-dialog .dialog-content{padding-top:16px}

@@ -5,6 +5,25 @@ import { analysisEnvironment } from './codex-execution.js';
 import { NativeProcessInspector, sameProcess, descendants } from './processes.js';
 import type { ProcessIdentity } from './ledger.js';
 
+/** Only allowlisted classifications leave the RPC boundary; raw messages may contain secrets. */
+export class CodexRpcError extends Error {
+  constructor(readonly method:string,readonly rpcCode:number|null,readonly reason:string){
+    super(rpcCode===-32601?'CODEX_RPC_UNSUPPORTED':rpcCode===-32602?'CODEX_RPC_INVALID_PARAMS':reason==='THREAD_NOT_FOUND'?'CODEX_THREAD_NOT_FOUND':'CODEX_RPC_FAILED');
+  }
+}
+export function rpcError(method:string,error:unknown):CodexRpcError {
+  const value=error as {code?:unknown;message?:unknown};
+  const text=typeof value?.message==='string'?value.message.toLowerCase():'';
+  const reason=/thread.*(?:not found|does not exist|unknown)|(?:not found|unknown).*thread/.test(text)?'THREAD_NOT_FOUND'
+    :/auth|unauthorized|sign.?in|log.?in|token.*expired/.test(text)?'AUTHENTICATION'
+    :/rate.?limit|quota|usage.?limit/.test(text)?'RATE_LIMIT'
+    :/sandbox|policy|permission|denied/.test(text)?'POLICY_OR_PERMISSION'
+    :/model.*(?:not found|unavailable|unsupported)/.test(text)?'MODEL_UNAVAILABLE'
+    :/network|connect|tls|timeout/.test(text)?'NETWORK'
+    :'UNCLASSIFIED';
+  return new CodexRpcError(method,typeof value?.code==='number'&&Number.isSafeInteger(value.code)?value.code:null,reason);
+}
+
 export interface NativeRpc {
   start(): Promise<void>;
   call(method: string, params?: unknown): Promise<any>;
@@ -19,7 +38,7 @@ export class MiniRpc implements NativeRpc {
   private sequence = 0;
   private buffer = '';
   private readonly decoder = new StringDecoder('utf8');
-  private readonly pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly pending = new Map<number, { method:string; resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private closed = false;
   private failureCode='CODEX_UNAVAILABLE';
   private identity?: ProcessIdentity;
@@ -30,7 +49,7 @@ export class MiniRpc implements NativeRpc {
     private readonly recordIdentity?: (identity:ProcessIdentity)=>void) {}
   async start(): Promise<void> {
     this.child = spawn(resolveCodexExecutable(this.executable), ['app-server','--listen','stdio://'], {
-      cwd: this.cwd, env: analysisEnvironment(), shell: false, windowsHide: true, stdio: ['pipe','pipe','pipe'],
+      cwd: this.cwd, env: {...analysisEnvironment(),ARKAD_MCP_ALLOW_PROCESS_MUTATIONS:'false'}, shell: false, windowsHide: true, stdio: ['pipe','pipe','pipe'],
     });
     this.child.on('error', (error:NodeJS.ErrnoException) => {this.failureCode=error.code==='ENOENT'?'CODEX_NOT_FOUND':error.code==='EACCES'?'OS_EXECUTION_DENIED':'CODEX_UNAVAILABLE';this.fail();});
     this.child.once('close', () => { this.fail(); this.exited(); });
@@ -50,7 +69,7 @@ export class MiniRpc implements NativeRpc {
           else {
             const request = this.pending.get(message.id); if (!request) continue;
             this.pending.delete(message.id); clearTimeout(request.timer);
-            if (message.error) request.reject(new Error(message.error.code===-32601?'CODEX_RPC_UNSUPPORTED':message.error.code===-32602?'CODEX_RPC_INVALID_PARAMS':'CODEX_RPC_FAILED'));
+            if (message.error) request.reject(rpcError(request.method,message.error));
             else request.resolve(message.result);
           }
         } catch { this.fail(); }
@@ -74,7 +93,7 @@ export class MiniRpc implements NativeRpc {
     const id = ++this.sequence;
     return new Promise((resolve,reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('RPC_TIMEOUT_NO_RETRY')); },30000);
-      this.pending.set(id,{resolve,reject,timer});
+      this.pending.set(id,{method,resolve,reject,timer});
       try { this.send({id,method,params}); } catch(error) { clearTimeout(timer); this.pending.delete(id); reject(error); }
     });
   }

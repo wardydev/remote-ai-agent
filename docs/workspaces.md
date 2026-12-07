@@ -261,3 +261,29 @@ Uji dari folder project yang benar:
 > Kids, cek jumlah rental hari ini dari backend Rently yang sudah tersambung. Baca bagian laporan yang relevan dari respons lengkap, konfirmasi tanggal, zona waktu dan sumbernya. Jangan mengubah data.
 
 Penanda truncated berarti masih ada bagian yang dapat dibaca dari cache, bukan berarti akses backend gagal. Jika data hanya dimuat JavaScript, Codex perlu menemukan dan meminta endpoint API yang dibuktikan dari halaman/source; curl tidak menjalankan browser.
+
+
+## Proses aplikasi persisten dan status provisioning
+
+Lihat [panduan pengujian runtime](testing-remote-runtime.txt) untuk update dan uji Windows/VPS.
+Migrasi 10 menambahkan `raa_workspace_receipts`. Form apply sekarang mengirim operasi
+asinkron ber-ID tetap, membaca progres Agent, dan menyediakan **Periksa penyiapan terakhir**
+setelah dialog ditutup atau halaman dimuat ulang. Request status tidak mengulang clone.
+Hasil source siap dibedakan dari aplikasi berjalan, dan hasil unknown tidak di-retry otomatis.
+
+AI Chat menyediakan `workspace process.status/plan/start/logs/stop`; start/stop memerlukan
+mode Coding dan approval sekali pakai. Terminal Codex menyediakan MCP `managed_process`
+yang terikat project saat CLI diluncurkan. Tool MCP mutatif tidak tersedia pada native AI
+Chat sehingga tidak melewati kontrol mode/approval native. Tidak perlu registrasi script
+manual untuk setiap startup baru: Codex menyiapkan definisi setelah inspeksi repository.
+
+Owner aplikasi diluncurkan langsung oleh Agent secara detached, bukan oleh App Server Codex.
+Owner dan aplikasi tetap hidup ketika sesi Codex/Agent ditutup. Ledger menyimpan identitas
+owner, mencegah duplikat, dan memverifikasi tree saat stop; log privat dibatasi ekor 32.768
+karakter dan output tool sekitar 10.000 byte JSON. Ini tidak menyediakan auto-restart setelah crash/reboot,
+dan tidak mengadopsi aplikasi yang sebelumnya sudah dijalankan di terminal biasa.
+
+Konteks backend kini mengikuti scope terbaru Dad. Pertanyaan source lokal tidak wajib
+mengakses backend; challenge yang terdeteksi diberi penanda `BACKEND_CHALLENGE`, tanpa
+retry request yang sama atau bypass akses. RPC error menampilkan method/kode/alasan
+allowlist, bukan pesan mentah, untuk membedakan thread hilang, izin, akun, dan jaringan.

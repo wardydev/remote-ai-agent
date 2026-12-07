@@ -1,3 +1,4 @@
+import {WorkspaceService} from '../apps/controller/src/workspace-service.js';
 import { MySqlMiniStore } from '../apps/controller/src/mini-store.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -44,8 +45,20 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
       await pool.execute('DELETE FROM raa_registry_changes WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_scripts WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_projects WHERE agent_id=?',[agentId]);
+      await pool.execute('DELETE FROM raa_workspace_receipts WHERE agent_id=?',[agentId]);
+      await pool.execute('DELETE FROM raa_workspace_operations WHERE agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_agents WHERE id=?',[agentId]);
     } finally { await pool.end(); }
+  });
+  it('persists async workspace receipts, prevents duplicate dispatch and reads results after Controller replacement',async()=>{
+    const sent:any[]=[],service=new WorkspaceService(actor,()=>true,(_id,event)=>{sent.push(event);return true;},pool),id=randomUUID(),reviewId=randomUUID();
+    await service.begin(agentId,{action:'project.apply',reviewId},id);await expect.poll(()=>sent.length).toBe(1);
+    await service.progress(agentId,id,'cloning');await service.result(agentId,{id,ok:true,code:'OK',data:{projectId:'receipt-test',path:'/private/test',codeReady:true,runtimeReady:false}});
+    await expect.poll(async()=> (await service.operation(id))?.status).toBe('completed');
+    const replacement=new WorkspaceService(actor,()=>true,()=>{throw new Error('must not dispatch');},pool);
+    expect(await replacement.operation(id)).toMatchObject({agentId,status:'completed',result:{data:{projectId:'receipt-test'}}});
+    expect((await replacement.begin(agentId,{action:'project.apply',reviewId},id)).status).toBe('completed');
+    expect(await new WorkspaceService('999',()=>true,()=>false,pool).operation(id)).toBeUndefined();service.close();replacement.close();
   });
   it('keeps sessions with identical project IDs bound to their own Agent',async()=>{
     const mini=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32)),first=randomUUID(),second=randomUUID(),other=agentId+'-other';
