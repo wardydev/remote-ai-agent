@@ -229,3 +229,35 @@ Jika Agent restart, stdio MCP membaca ulang descriptor pada panggilan berikutnya
 Diagnostik: BACKEND_MCP_AGENT_UNAVAILABLE berarti Agent/bridge belum hidup atau descriptor tidak bisa dibaca; MCP_WORKSPACE_NOT_REGISTERED berarti cwd bukan project terdaftar; BACKEND_NOT_FOUND berarti nama koneksi tidak tersedia pada project tersebut. Cookies kedaluwarsa diperbarui melalui form privat yang sama.
 
 Rujukan registrasi stdio: [dokumentasi Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
+
+## Membaca halaman backend yang panjang
+
+Dad tetap cukup mengisi URL/cookies dan bertanya biasa dari Codex Terminal. Tidak perlu menambahkan endpoint atau selector pada konfigurasi. Tool mengambil halaman menggunakan curl, lalu memisahkan ukuran unduhan dari ukuran balasan model:
+
+- Maksimal unduhan 4 MiB. Melebihi batas dilaporkan `BACKEND_DOWNLOAD_TOO_LARGE`, bukan kegagalan balasan yang ambigu.
+- Balasan berupa preview yang dihitung menurut ukuran JSON UTF-8 setelah escaping. Unicode atau banyak tanda kutip tidak lagi membuang seluruh hasil.
+- Respons yang telah disamarkan disimpan **di RAM Agent**, maksimal 16 dokumen / 32 MiB, dengan masa berlaku 10 menit. Tidak ditulis ke repository atau ledger task. Cache hilang saat Agent restart.
+- Preview menyediakan documentId, URL sumber, waktu pengambilan, judul, jumlah link/tabel/form, dan penanda truncated/nextOffset. HTTP 200 tidak dianggap bukti login sendiri.
+- Codex dapat memakai backend_read (AI Chat: workspace backend.read) untuk membaca view text, html, links, tables, atau forms, mencari frasa literal/ID/tanggal, atau melanjutkan dari nextOffset. Ini tidak mengirim request jaringan baru.
+- Pencarian literal mendukung kecocokan huruf besar/kecil ASCII. Offset adalah posisi karakter UTF-16 yang diberikan oleh tool; hasil potongan tidak memutus pasangan surrogate Unicode.
+- Hasil pencarian berupa cuplikan, **bukan jumlah seluruh rental**. Codex harus memeriksa total laporan, filter tanggal, zona waktu dan pagination sebenarnya. Tidak menebak page=999999 untuk mencari total.
+- Dokumen terikat pada project, koneksi, dan versi credential. Penggantian/penghapusan koneksi membatalkan dokumen lama. Dokumen kedaluwarsa harus diambil ulang melalui backend_request.
+
+HTML diparse tanpa mengeksekusi JavaScript. Teks, link, tabel, form/filter dan JSON tertanam dapat ditelusuri; view HTML tersedia jika perlu menemukan endpoint yang benar. Nilai password, CSRF/token form dan cookies yang terpantul disamarkan sebelum disimpan/dibaca. Form hanya digunakan untuk memahami filter; tool tetap tidak mengirim POST atau mengeksekusi script.
+
+### Update untuk fitur pembacaan bertahap
+
+Ada dependency parser HTML baru. Setelah source disinkronkan pada RDP:
+
+```powershell
+pnpm.cmd install --frozen-lockfile
+pnpm.cmd build
+```
+
+Restart Agent, kemudian keluar dan mulai ulang Codex CLI agar daftar tool memuat backend_read. Tidak perlu registrasi MCP ulang jika lokasi Node/repository tetap sama; tidak ada migrasi database atau konfigurasi backend baru. Cookies yang sudah tersimpan tetap digunakan.
+
+Uji dari folder project yang benar:
+
+> Kids, cek jumlah rental hari ini dari backend Rently yang sudah tersambung. Baca bagian laporan yang relevan dari respons lengkap, konfirmasi tanggal, zona waktu dan sumbernya. Jangan mengubah data.
+
+Penanda truncated berarti masih ada bagian yang dapat dibaca dari cache, bukan berarti akses backend gagal. Jika data hanya dimuat JavaScript, Codex perlu menemukan dan meminta endpoint API yang dibuktikan dari halaman/source; curl tidak menjalankan browser.

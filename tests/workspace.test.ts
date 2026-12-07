@@ -4,6 +4,7 @@ import {mkdtemp,mkdir,writeFile,readFile,readdir,rm,realpath,symlink} from 'node
 import path from 'node:path';
 import os from 'node:os';
 import {randomUUID} from 'node:crypto';
+import {BACKEND_DOWNLOAD_BYTES} from '../apps/agent/src/backend-documents.js';
 import {WorkspaceManager,backendUrl,runCommand} from '../apps/agent/src/workspace-manager.js';
 import {ScriptRegistry} from '../apps/agent/src/script-registry.js';
 import {CredentialVault} from '../apps/agent/src/credential-vault.js';
@@ -51,14 +52,17 @@ describe('workspace provisioning and backend credentials',()=>{
  it('fetches real HTTPS pages with curl and discovers a service ID through a link',async()=>{
   const f=await fixture(),cert=path.join(f.dir,'cert.pem'),key=path.join(f.dir,'key.pem');
   await runCommand('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',cert,'-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-days','1']);
-  const cookies:string[]=[],server=createServer({key:await readFile(key),cert:await readFile(cert)},(req,res)=>{cookies.push(req.headers.cookie??'');if(req.url==='/redirect'){res.writeHead(302,{Location:'https://outside.example.test/'});res.end();return;}res.setHeader('Content-Type','text/html');res.end(req.url==='/services'?'<table><tr><td>PNGTree</td><td>1942</td></tr></table>':'<a href="/services">Services</a>');});
+  const cookies:string[]=[],server=createServer({key:await readFile(key),cert:await readFile(cert)},(req,res)=>{cookies.push(req.headers.cookie??'');if(req.url==='/too-large'){res.writeHead(200,{'Content-Length':BACKEND_DOWNLOAD_BYTES+1024});res.end('declared oversized response');return;}if(req.url==='/large'){res.setHeader('Content-Type','text/html');res.end('<html><body>'+('<div>Navigation filler</div>'.repeat(12000))+'<table><tr><th>ID</th><th>Name</th></tr><tr><td>1942</td><td>Verified report</td></tr></table></body></html>');return;}if(req.url==='/redirect'){res.writeHead(302,{Location:'https://outside.example.test/'});res.end();return;}res.setHeader('Content-Type','text/html');res.end(req.url==='/services'?'<table><tr><td>PNGTree</td><td>1942</td></tr></table>':'<a href="/services">Services</a>');});
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));cleanup.push(()=>new Promise<void>(resolve=>server.close(()=>resolve())));const port=(server.address()as any).port;
   const manager=new WorkspaceManager(f.registry,f.ledger,f.vault,f.root,{run:(exe,args,opts)=>runCommand(exe,exe==='curl'?[...args,'--cacert',cert,'--resolve',`localhost:${port}:127.0.0.1`]:args,opts)});
   const execute=(operation:WorkspaceAction)=>manager.execute({id:randomUUID(),actorId:'123',expiresAt:Date.now()+300000,operation});
   expect((await execute({action:'backend.put',projectId:'demo',profile:{...profile,origin:`https://localhost:${port}`},cookie:'session=synthetic-test-cookie'})).ok).toBe(true);
-  const home=await execute({action:'backend.request',projectId:'demo',connectionId:'admin',path:'/',method:'GET'});expect(home).toMatchObject({ok:true,data:{status:200}});expect((home.data as any).text).toContain('href="/services"');
+  const home=await execute({action:'backend.request',projectId:'demo',connectionId:'admin',path:'/',method:'GET'});expect(home).toMatchObject({ok:true,data:{status:200}});expect((home.data as any).links).toContainEqual(expect.objectContaining({href:'/services',sameOrigin:true}));
   const list=await execute({action:'backend.request',projectId:'demo',connectionId:'admin',path:'/services',method:'GET'});expect((list.data as any).text).toContain('1942');expect(cookies).toEqual(['session=synthetic-test-cookie','session=synthetic-test-cookie']);
-  const redirect=await execute({action:'backend.request',projectId:'demo',connectionId:'admin',path:'/redirect',method:'GET'});expect(redirect).toMatchObject({ok:true,data:{status:302,redirectFollowed:false}});expect(cookies).toHaveLength(3);
+  const large=await execute({action:'backend.request',projectId:'demo',connectionId:'admin',path:'/large',method:'GET'});expect(large).toMatchObject({ok:true,data:{truncated:true}});expect(Buffer.byteLength(JSON.stringify(large))).toBeLessThan(13000);const before=cookies.length;
+  const found=await execute({action:'backend.read',projectId:'demo',connectionId:'admin',documentId:(large.data as any).documentId,view:'tables',offset:0,limit:5000,search:'1942'});expect(found.ok).toBe(true);expect(JSON.stringify(found)).toContain('Verified report');expect(cookies).toHaveLength(before);
+  const oversized=await execute({action:'backend.request',projectId:'demo',connectionId:'admin',path:'/too-large',method:'GET'});expect(oversized).toMatchObject({ok:false,code:'BACKEND_DOWNLOAD_TOO_LARGE'});
+  const redirect=await execute({action:'backend.request',projectId:'demo',connectionId:'admin',path:'/redirect',method:'GET'});expect(redirect).toMatchObject({ok:true,data:{status:302,redirectFollowed:false}});expect(cookies).toHaveLength(5);
  });
  it('keeps connection project scope and denies cross-origin navigation',async()=>{
   const f=await fixture();await f.execute({action:'backend.put',projectId:'demo',profile,cookie:'session=private-cookie'});

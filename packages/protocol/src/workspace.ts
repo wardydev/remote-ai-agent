@@ -4,6 +4,9 @@ const base={id:z.string().uuid(),actorId:z.string().regex(/^[1-9]\d{0,19}$/),exp
 export const backendProfileSchema=z.object({id,name:z.string().min(1).max(80),origin:z.string().url().max(300).refine(v=>{const u=new URL(v);return u.protocol==='https:'&&u.origin===v&&!u.username&&!u.password;}),entryPath:z.string().startsWith('/').max(500).default('/'),purpose:z.string().max(500),credentialId:id,expiresAt:z.string().datetime()}).strict();
 export const projectInputSchema=z.object({id,name:z.string().min(1).max(80),source:z.enum(['github','folder']),location:z.string().min(1).max(500),destination:z.string().max(500).optional(),branch:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_./-]{0,99}$/).optional()}).strict();
 export const siteInputSchema=z.object({domain:z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/),siteUser:z.string().regex(/^[a-z][a-z0-9-]{1,30}$/),runtime:z.enum(['node','php','static','proxy']),port:z.number().int().min(1024).max(65535).optional(),version:z.string().regex(/^\d{1,2}(?:\.\d{1,2})?$/).optional()}).strict();
+export const backendReadFields={connectionId:id,documentId:z.string().uuid(),view:z.enum(['text','html','links','tables','forms']).default('text'),offset:z.number().int().min(0).max(16*1024*1024).default(0),limit:z.number().int().min(100).max(8000).default(5000),search:z.string().min(1).max(120).optional()};
+export const backendReadOptionsSchema=z.object(backendReadFields).strict();
+export type BackendReadOptions=z.infer<typeof backendReadOptionsSchema>;
 export const workspaceActionSchema=z.discriminatedUnion('action',[
  z.object({action:z.literal('status')}).strict(),
  z.object({action:z.literal('project.plan'),project:projectInputSchema}).strict(),
@@ -13,6 +16,7 @@ export const workspaceActionSchema=z.discriminatedUnion('action',[
  z.object({action:z.literal('backend.put'),projectId:id,profile:backendProfileSchema,cookie:z.string().min(1).max(4096).regex(/^[\x20-\x7e]+$/)}).strict(),
  z.object({action:z.literal('backend.delete'),projectId:id,connectionId:id}).strict(),
  z.object({action:z.literal('backend.request'),projectId:id,connectionId:id,path:z.string().startsWith('/').max(1000),method:z.enum(['GET','HEAD']).default('GET')}).strict(),
+ z.object({action:z.literal('backend.read'),projectId:id,...backendReadFields}).strict(),
  z.object({action:z.literal('backend.remember'),projectId:id,connectionId:id,path:z.string().startsWith('/').max(1000),description:z.string().max(300)}).strict(),
  z.object({action:z.literal('site.plan'),site:siteInputSchema}).strict(),
  z.object({action:z.literal('site.apply'),reviewId:z.string().uuid()}).strict(),

@@ -44,11 +44,19 @@ describe('local backend bridge and Codex MCP',()=>{
  it('exposes safe metadata in tool discovery, refreshes it, and rejects mutation tools',async()=>{
   const f=await fixture(),call=(op:any)=>callBackendBridge(f.bridge.file,f.project,op);
   const init:any=await mcpResponse({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18'}},call);expect(init.result.capabilities.tools).toEqual({});
-  const list:any=await mcpResponse({jsonrpc:'2.0',id:2,method:'tools/list'},call);expect(list.result.tools.map((t:any)=>t.name)).toEqual(['backend_connections','backend_request']);expect(JSON.stringify(list)).toContain('rently-backend');expect(JSON.stringify(list)).not.toContain('synthetic-private-cookie');
+  const list:any=await mcpResponse({jsonrpc:'2.0',id:2,method:'tools/list'},call);expect(list.result.tools.map((t:any)=>t.name)).toEqual(['backend_read','backend_connections','backend_request']);expect(JSON.stringify(list)).toContain('rently-backend');expect(JSON.stringify(list)).not.toContain('synthetic-private-cookie');
   const request:any=await mcpResponse({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'backend_request',arguments:{connectionId:'rently-backend',path:'/reports'}}},call);expect(request.result.isError).toBe(false);
   const denied:any=await mcpResponse({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'backend_request',arguments:{connectionId:'rently-backend',path:'/',method:'POST'}}},call);expect(denied.error.code).toBe(-32602);
   const extra:any=await mcpResponse({jsonrpc:'2.0',id:5,method:'tools/call',params:{name:'backend_connections',arguments:{projectId:'other'}}},call);expect(extra.error.code).toBe(-32602);
   await f.put('another');const fresh:any=await mcpResponse({jsonrpc:'2.0',id:6,method:'tools/call',params:{name:'backend_connections',arguments:{}}},call);expect(fresh.result.content[0].text).toContain('another');
+ });
+ it('reads large HTML and searches cached tables through MCP without a second request',async()=>{
+  const f=await fixture();f.run.mockImplementation(async()=>'<html><title>Rentals</title><body><div>'+('noise '.repeat(50000))+'</div><table><tr><th>ID</th><th>Name</th></tr><tr><td>1942</td><td>Target rental</td></tr></table><a rel="next" href="/admin/rentals?page=2">Next</a></body></html>\n__KIDS_HTTP__200');
+  const call=(op:any)=>callBackendBridge(f.bridge.file,f.project,op);
+  const response:any=await mcpResponse({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'backend_request',arguments:{connectionId:'rently-backend',path:'/admin/rentals'}}},call);const page=JSON.parse(response.result.content[0].text);expect(page.ok).toBe(true);expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(13000);expect(page.data.truncated).toBe(true);
+  const read:any=await mcpResponse({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'backend_read',arguments:{connectionId:'rently-backend',documentId:page.data.documentId,view:'tables',search:'1942'}}},call);const result=JSON.parse(read.result.content[0].text);expect(result.ok).toBe(true);expect(result.data.matches[0].text).toContain('Target rental');expect(f.run).toHaveBeenCalledOnce();
+  const links=await call({action:'read',connectionId:'rently-backend',documentId:page.data.documentId,view:'links',offset:0,limit:5000});expect(JSON.stringify(links)).toContain('/admin/rentals?page=2');
+  await f.put('rently-backend');expect(await call({action:'read',connectionId:'rently-backend',documentId:page.data.documentId,view:'text',offset:0,limit:5000})).toMatchObject({ok:false,code:'BACKEND_DOCUMENT_EXPIRED'});
  });
  it('runs the actual stdio process bound to its startup directory',async()=>{
   const f=await fixture(),entry=path.resolve('apps/agent/src/backend-mcp-entry.ts');

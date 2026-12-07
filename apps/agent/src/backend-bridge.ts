@@ -3,6 +3,7 @@ import {randomBytes,randomUUID,createHash,timingSafeEqual} from 'node:crypto';
 import {mkdir,writeFile,readFile,rename,unlink,realpath} from 'node:fs/promises';
 import path from 'node:path';
 import {z} from 'zod';
+import {backendReadFields} from '@remote/protocol';
 import type {ScriptRegistry} from './script-registry.js';
 import type {WorkspaceManager} from './workspace-manager.js';
 import {backendContext} from './backend-context.js';
@@ -10,6 +11,7 @@ import {secureDiagnosticDirectory} from './private-diagnostics.js';
 
 export const backendMcpOperation=z.discriminatedUnion('action',[
  z.object({action:z.literal('connections')}).strict(),
+ z.object({action:z.literal('read'),...backendReadFields}).strict(),
  z.object({action:z.literal('request'),connectionId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/),path:z.string().startsWith('/').max(1000),method:z.enum(['GET','HEAD']).default('GET')}).strict(),
 ]);
 export const backendBridgeRequest=z.object({cwd:z.string().min(1).max(2048),operation:backendMcpOperation}).strict();
@@ -50,7 +52,8 @@ export async function startBackendBridge(registry:ScriptRegistry,manager:Workspa
     // Whitelisted/redacted metadata is shared by AI Chat and CLI.
     const metadata=JSON.parse(context.split('\n')[1]!);respond(200,{ok:true,code:'OK',data:{...metadata,instructions:context}});return;
    }
-   const result=await manager.execute({id:randomUUID(),actorId,expiresAt:Date.now()+300000,operation:{...operation,action:'backend.request',projectId}});respond(200,result);
+   const action=operation.action==='read'?{...operation,action:'backend.read' as const,projectId}:{...operation,action:'backend.request' as const,projectId};
+   const result=await manager.execute({id:randomUUID(),actorId,expiresAt:Date.now()+300000,operation:action});respond(200,result);
   }catch(error){respond(200,{ok:false,code:safeError(error)});}finally{active--;}
  });
  server.requestTimeout=5000;server.headersTimeout=5000;server.maxConnections=16;
