@@ -1,0 +1,12 @@
+import {config} from 'dotenv';
+import path from 'node:path';
+import {realpath} from 'node:fs/promises';
+import {bridgeFile} from '../apps/agent/src/backend-bridge.js';
+import {callBackendBridge} from '../apps/agent/src/backend-mcp.js';
+config({path:process.env.ENV_FILE??'.env.agent'});
+const args=process.argv.slice(2),directory=process.env.AGENT_DATA_DIR;
+if(!directory||!path.isAbsolute(directory)||args.length!==2||args[0]!=='--project-dir'||!path.isAbsolute(args[1]!))throw new Error('Usage: ENV_FILE=.env.agent pnpm backend:mcp-check --project-dir <registered absolute project path>');
+const result=await callBackendBridge(bridgeFile(directory),await realpath(args[1]!),{action:'connections'});
+const data=result.data as {activeProject?:string;connections?:Array<{id:string;expired:boolean}>}|undefined;
+console.log(JSON.stringify({ok:result.ok,code:result.code,projectId:data?.activeProject,connections:data?.connections?.map(c=>({id:c.id,expired:c.expired})),noModelCalled:true,noCookieDisplayed:true}));
+if(!result.ok)process.exitCode=1;

@@ -182,4 +182,50 @@ Agent menyertakan snapshot metadata koneksi project pada setiap turn AI Chat: na
 
 Contoh permintaan biasa: “Kids, cek jumlah rental hari ini dari backend yang sudah tersambung.” Codex diarahkan untuk memeriksa koneksi lalu membaca dashboard melalui workspace backend.list/backend.request. Ia tidak perlu mencari cookies dalam source atau menebak /health. Shell curl tidak otomatis membawa cookies vault; error jaringan sandbox pada shell tidak berarti tool Agent backend juga terblokir. Mode diskusi dan izin jaringan sandbox tetap dipertahankan.
 
-Pembaruan ini membutuhkan source terbaru, build, dan restart Agent pada RDP/VPS yang mengeksekusi Codex. Tidak ada migrasi database baru. Sesi lama yang tidak memiliki tool workspace perlu percakapan AI Chat baru; riwayat lama tidak dihapus. Codex yang dijalankan sendiri dari Terminal tetap terpisah dari tool dan konteks AI Chat.
+Pembaruan ini membutuhkan source terbaru, build, dan restart Agent pada RDP/VPS yang mengeksekusi Codex. Tidak ada migrasi database baru. Sesi lama yang tidak memiliki tool workspace perlu percakapan AI Chat baru; riwayat lama tidak dihapus. Codex CLI pada Terminal menggunakan integrasi MCP terpisah; ikuti setup di bawah untuk mengakses koneksi yang sama.
+
+## Backend dari Codex CLI di Terminal
+
+Bridge MCP `arkad-backend` memberi CLI akses ke profil backend yang sama dengan AI Chat. Agent harus tetap hidup, tetapi Controller tidak terlibat pada request backend ini. Bridge hanya mendengarkan 127.0.0.1 pada port acak dan memerlukan token privat yang dirotasi setiap restart. File koneksi berada di `<AGENT_DATA_DIR>/backend-mcp/connection.json`; tidak ada token atau cookies di command line atau config MCP. Direktori ini tetap di luar repository dan webroot.
+
+### Setup satu kali pada Windows RDP
+
+Setelah source diperbarui, dari folder repository remote-ai-agent:
+
+```powershell
+pnpm.cmd build
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm.cmd setup:backend-mcp
+```
+
+Setup memakai Codex executable dan CODEX_HOME dari environment user Agent. Ia menambahkan/memperbarui satu MCP server bernama arkad-backend melalui `codex mcp add`, mempertahankan login dan konfigurasi MCP lain. Jalankan setup sebagai user yang sama dengan Codex Terminal, khususnya bila Windows username berbeda dari nama folder profil. Ulangi setup jika lokasi Node atau repository Agent berpindah.
+
+Restart Agent setelah build. WORKSPACE_MANAGEMENT_ENABLED=true tetap diperlukan. BACKEND_MCP_ENABLED=auto (default) mengaktifkan bridge saat workspace management aktif; nilai false mematikannya. Tidak ada migrasi baru atau kebutuhan menambahkan ulang cookies.
+
+Periksa dari folder remote-ai-agent:
+
+```powershell
+$env:ENV_FILE = (Resolve-Path .env.agent).Path
+pnpm.cmd backend:mcp-check --project-dir "C:\Users\Administrator\remote-workspaces\rently-bot"
+codex.cmd mcp list
+```
+
+Expected: ok=true, projectId=rently-bot, dan koneksi rently-backend. Pemeriksaan tidak memanggil model atau menampilkan cookies.
+
+### Pakai dari Mini App Terminal atau PowerShell RDP
+
+1. Keluar dari Codex CLI yang sudah terbuka (`/quit` atau Ctrl+C sesuai keadaan; jangan mengganggu command yang masih berjalan).
+2. Pastikan folder terminal adalah root/subfolder project yang terdaftar.
+3. Jalankan ulang `codex.cmd`. MCP dimuat saat CLI mulai; tidak perlu memakai AI Chat.
+4. `/mcp` dapat dipakai untuk memeriksa arkad-backend dan tool backend_connections/backend_request.
+5. Prompt biasa: “Kids, gunakan backend Rently yang sudah tersambung untuk mengecek jumlah rental hari ini. Konfirmasi tanggal, zona waktu dan sumber laporannya. Jangan mengubah data.”
+
+Tool discovery memuat metadata koneksi otomatis, tanpa cookie. backend_connections membaca ulang profil setiap kali dipanggil; perubahan cookies dari UI berlaku pada request berikutnya. backend_request menerima connectionId dan relative path GET/HEAD; Agent memasangkan cookies dari vault. Tool tidak menerima projectId, shell command, cookie mentah atau URL lintas-origin.
+
+Project dipilih dari **cwd proses MCP saat Codex CLI dimulai**, menggunakan folder terdaftar terdekat (realpath). Membuka CLI pada folder lain tidak memberikan akses ke koneksi Rently. Setelah pindah project, mulai Codex dari folder project tujuan. Jangan mengasumsikan `cd` pada command internal sesi lama mengubah binding MCP. Symlink dinilai berdasarkan lokasi sebenarnya. Jika registry memiliki dua ID pada folder yang persis sama, akses ditolak sebagai ambigu.
+
+Jika Agent restart, stdio MCP membaca ulang descriptor pada panggilan berikutnya sehingga port/token baru bisa digunakan tanpa menyalin credential. Sesi yang sudah aktif sebelum registrasi MCP perlu dimulai ulang satu kali. Sandbox jaringan shell tetap seperti sebelumnya; request backend dilakukan oleh tool Agent. `/health` 404 pada curl manual bukan bukti koneksi backend vault gagal.
+
+Diagnostik: BACKEND_MCP_AGENT_UNAVAILABLE berarti Agent/bridge belum hidup atau descriptor tidak bisa dibaca; MCP_WORKSPACE_NOT_REGISTERED berarti cwd bukan project terdaftar; BACKEND_NOT_FOUND berarti nama koneksi tidak tersedia pada project tersebut. Cookies kedaluwarsa diperbarui melalui form privat yang sama.
+
+Rujukan registrasi stdio: [dokumentasi Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).

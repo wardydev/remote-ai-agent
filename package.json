@@ -41,7 +41,9 @@
     "mini:menu": "node --import tsx scripts/mini-menu.ts",
     "test:mini-ui": "playwright test",
     "setup:workspace": "node --import tsx scripts/setup-workspace.ts",
-    "workspace:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/workspace-check.ts"
+    "workspace:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/workspace-check.ts",
+    "setup:backend-mcp": "pnpm --filter @remote/protocol build && node --import tsx scripts/setup-backend-mcp.ts",
+    "backend:mcp-check": "pnpm --filter @remote/protocol build && node --import tsx scripts/backend-mcp-check.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

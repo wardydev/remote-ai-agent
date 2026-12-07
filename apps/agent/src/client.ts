@@ -1,3 +1,4 @@
+import {startBackendBridge} from './backend-bridge.js';
 import {WorkspaceManager} from './workspace-manager.js';
 import { MiniRuntime } from './mini-runtime.js';
 import { randomUUID } from 'node:crypto';
@@ -33,6 +34,7 @@ export function startAgent(config: AgentConfig, options: {
   if(tasks&&config.REMOTE_CODEX_ENABLED==='true')mini=new MiniRuntime(tasks.registry,tasks.ledger,path.resolve(config.AGENT_DATA_DIR!),config.CODEX_EXECUTABLE,config.REMOTE_TERMINAL_ENABLED==='true',()=>!tasks.auth?.blocksAnalysis());
   const workspaces=tasks&&config.WORKSPACE_MANAGEMENT_ENABLED==='true'?new WorkspaceManager(tasks.registry,tasks.ledger,tasks.vault,config.WORKSPACE_ROOT!,{cloudpanel:config.CLOUDPANEL_ENABLED==='true',clpctl:config.CLOUDPANEL_EXECUTABLE,allowedRoots:JSON.parse(config.WORKSPACE_ALLOWED_ROOTS)}):undefined;
   if(mini){mini.maxLiveSessions=config.REMOTE_MAX_LIVE_SESSIONS;if(workspaces)mini.workspaces=workspaces;}
+  const backendBridge=workspaces&&config.BACKEND_MCP_ENABLED!=='false'?startBackendBridge(tasks!.registry,workspaces,path.resolve(config.AGENT_DATA_DIR!),'1').catch(()=>{logger.warn('Backend MCP bridge unavailable; check Agent private storage and loopback access');return undefined;}):Promise.resolve(undefined);
   if(tasks)tasks.remoteBusy=()=>mini?.busy()??false;
   let stopped = false;
   let failures = 0;
@@ -94,7 +96,7 @@ export function startAgent(config: AgentConfig, options: {
             timestamp: new Date().toISOString(),type: 'script.telemetry',payload: { ...report,scripts: report.scripts.slice(offset,offset+16).map(item => ({ ...item,result: { ...item.result,text: item.result.text?.slice(0,180) } })) } }));
         }).catch(() => logger.warn('Script observation unavailable')).finally(() => { reporting = false; });
       }
-    } catch { logger.error('Task ledger or log maintenance failed; stopping Agent'); stopped = true; ws.terminate(); tasks?.stop(); } },5000);
+    } catch { logger.error('Task ledger or log maintenance failed; stopping Agent'); stopAgent(); } },5000);
     const registrationTimer = setTimeout(() => ws.terminate(), 15_000);
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -225,16 +227,16 @@ export function startAgent(config: AgentConfig, options: {
     });
   }
   connect();
-  return {
-    stop() {
+  function stopAgent() {
+      if(stopped)return;
       stopped = true;
       clearTimeout(retryTimer);
       clearInterval(heartbeatTimer);
       clearInterval(watchdog);
       for(const sender of terminalSenders.values())sender.stop();terminalSenders.clear();
       socket?.terminate();
-      if(mini)void mini.close().finally(()=>tasks?.stop());else tasks?.stop();
+      void backendBridge.then(async bridge=>{await bridge?.close();await mini?.close();}).finally(()=>tasks?.stop());
       activeUsage?.abort();
-    },
-  };
+  }
+  return {stop:stopAgent};
 }
