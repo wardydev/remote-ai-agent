@@ -1,3 +1,4 @@
+import {MiniFailureDiagnostics} from './mini-diagnostics.js';
 import {WorkspaceService} from './workspace-service.js';
 import { installMiniApp } from './mini-app.js';
 import { MySqlMiniStore,type MiniStore } from './mini-store.js';
@@ -28,6 +29,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
     level: config.LOG_LEVEL,
     redact: ['req.headers.authorization', 'req.headers.cookie','req.body.cookie','req.body.operation.cookie','req.body.operation.content', 'token', 'password'],
   }, disableRequestLogging: true, bodyLimit: MAX_PAYLOAD_BYTES });
+  const miniFailures=new MiniFailureDiagnostics(event=>app.log.error(event,'Mini App packet not acknowledged; payload omitted'));
   const registry = new AgentRegistry();
   const agentCredentials:Record<string,string>={[config.AGENT_ID]:config.AGENT_TOKEN,...JSON.parse(config.AGENT_CREDENTIALS??'{}')};
   const sockets = new Map<string, WebSocket>();
@@ -130,7 +132,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         if(event.type==='mini.packet'){
           if(!mini||!registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('mini.remote')))return;
           if(pendingEvents>=100){ws.close(1013,'Persistence backpressure');return;}pendingEvents++;
-          durableEvents=durableEvents.then(()=>mini.accept(event.payload,agentId)).catch(()=>app.log.error('Mini App packet not acknowledged; payload omitted')).finally(()=>{pendingEvents--;});return;
+          durableEvents=durableEvents.then(async()=>{if(!miniFailures.shouldAttempt(agentId,event.payload.sessionId))return;await mini.accept(event.payload,agentId);miniFailures.success(agentId,event.payload.sessionId);}).catch(error=>miniFailures.failure(agentId,event.payload.sessionId,error)).finally(()=>{pendingEvents--;});return;
         }
         if(event.type==='credential.result'){if(agentId===config.AGENT_ID)credentials?.result(event.payload);return;}
         if(event.type==='codex.auth.progress'||event.type==='codex.auth.snapshot'||event.type==='codex.auth.challenge'){

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
+import {readlink} from 'node:fs/promises';
 import type { ProcessIdentity } from './ledger.js';
 
 const execute = promisify(execFile);
@@ -52,10 +53,14 @@ export class NativeProcessInspector implements ProcessInspector {
         && typeof value.createdAt === 'string' && !!value.createdAt && typeof value.executable === 'string' && !!value.executable);
     }
     const { stdout } = await execute('ps', ['-axo', 'pid=,ppid=,lstart=,comm='], { timeout: 5_000, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
-    return stdout.split('\n').flatMap(line => {
+    const rows=stdout.split('\n').flatMap(line => {
       const match = /^\s*(\d+)\s+(\d+)\s+(.{24})\s+(.+?)\s*$/.exec(line);
       return match ? [{ pid: Number(match[1]), parentPid: Number(match[2]), createdAt: match[3]!, executable: match[4]! }] : [];
     });
+    // Linux ps comm is a basename, not an executable path. /proc supplies the
+    // executable that actually owns this PID, including npm execve transitions.
+    if(process.platform==='linux')return linuxExecutablePaths(rows);
+    return rows;
   }
   async stopTree(root: ProcessIdentity, children: ProcessIdentity[]): Promise<void> {
     const current = await this.list();
@@ -72,9 +77,24 @@ export class NativeProcessInspector implements ProcessInspector {
     // members are absent. Unknown/orphaned trees remain blocked for inspection.
     for (let attempt = 0; attempt < 15; attempt++) {
       const observed = await this.list();
-      if (!targets.some(target => observed.some(value => sameProcess(value, target)))) return;
+      if (!targets.some(target => observed.some(value => value.pid===target.pid&&value.createdAt===target.createdAt))) return;
       await new Promise(resolve => setTimeout(resolve, 200));
     }
     throw new Error('Process tree stop unverified');
   }
+}
+
+export async function linuxExecutablePaths(rows:ProcessIdentity[],resolve=(pid:number)=>readlink(`/proc/${pid}/exe`)):Promise<ProcessIdentity[]> {
+ const result:ProcessIdentity[]=[];
+ for(let offset=0;offset<rows.length;offset+=32){
+  const batch=await Promise.all(rows.slice(offset,offset+32).map(async row=>{
+   try{return{...row,executable:await resolve(row.pid)};}
+   catch(error){const code=(error as NodeJS.ErrnoException).code;
+    if(code==='ENOENT'||code==='ESRCH')return undefined; // Exited process or kernel thread.
+    if(code==='EACCES'||code==='EPERM')return row; // Unverified name cannot match an owned absolute path.
+    throw new Error('PROCESS_INSPECTION_DENIED');
+   }
+  }));result.push(...batch.filter((row):row is ProcessIdentity=>!!row));
+ }
+ return result;
 }

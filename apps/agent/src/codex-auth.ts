@@ -118,8 +118,8 @@ export class CodexAuthCoordinator {
   if(this.active||this.recovering)return;this.recovering=true;
   try{for(const row of this.ledger.authPending()){
    const inspector=this.options.inspector??new NativeProcessInspector();
-   if(row.identity){try{const list=await inspector.list();if(list.some(value=>sameProcess(value,row.identity!)))await inspector.stopTree(row.identity,descendants(row.identity,list));
-    if((await inspector.list()).some(value=>sameProcess(value,row.identity!)))continue;
+   if(row.identity){try{const list=await inspector.list();if(list.some(value=>value.pid===row.identity!.pid&&value.createdAt===row.identity!.createdAt&&!sameProcess(value,row.identity!)))continue;if(list.some(value=>sameProcess(value,row.identity!)))await inspector.stopTree(row.identity,descendants(row.identity,list));
+    if((await inspector.list()).some(value=>value.pid===row.identity!.pid&&value.createdAt===row.identity!.createdAt))continue;
    }catch{continue;}}
    else if(row.progress.status==='unknown')continue;
    this.identity(row.progress.command,null);this.stateUpdate({...this.current,generation:randomUUID(),status:'unknown',readiness:'unchecked',error:'INTERRUPTED'});this.emit(row.progress.command,'interrupted','INTERRUPTED');

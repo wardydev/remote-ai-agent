@@ -4,7 +4,8 @@ import { config as loadEnv } from 'dotenv';
 import { authTerminal, codexAuthCommandSchema } from '../packages/protocol/src/index.js';
 import { agentConfigSchema } from '../apps/agent/src/config.js';
 import { ExecutionLedger } from '../apps/agent/src/ledger.js';
-import { NativeProcessInspector, sameProcess } from '../apps/agent/src/processes.js';
+import {codexAuthProcesses} from '../apps/agent/src/codex-auth-recovery.js';
+import { NativeProcessInspector } from '../apps/agent/src/processes.js';
 
 loadEnv({ path: process.env.ENV_FILE ?? '.env.agent' });
 const config = agentConfigSchema.safeParse(process.env);
@@ -20,7 +21,8 @@ try {
   const row = ledger.authOperation(id!);
   if (!row || authTerminal(row.progress.status)) throw new Error('No unresolved local operation');
   const observed = await new NativeProcessInspector().list();
-  if (row.identity && observed.some(current => sameProcess(row.identity!, current))) throw new Error('Codex process still alive');
+  if (row.identity && observed.some(current => current.pid===row.identity!.pid&&current.createdAt===row.identity!.createdAt)) throw new Error('Codex process still alive');
+  if((await codexAuthProcesses(observed)).length)throw new Error('Unverified Codex processes still alive');
   // This explicit local assertion covers an orphan whose identity was lost.
   // Credentials are deliberately never read, deleted or restored by recovery.
   const state = { ...row.progress.state, generation: randomUUID(), status: 'unknown' as const,

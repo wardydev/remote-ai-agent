@@ -1,7 +1,7 @@
 import{test,expect,type Page}from'@playwright/test';
 import{randomUUID}from'node:crypto';
 async function setup(page:Page,{history=false,multiAgent=false}={}){
- const sessions=new Map<string,any>(),packets=new Map<string,any[]>(),commands:any[]=[],streams:any[]=[],approvals=new Map<string,string>(),operations=new Map<string,any>();
+ const sessions=new Map<string,any>(),packets=new Map<string,any[]>(),commands:any[]=[],streams:any[]=[],approvals=new Map<string,string>(),operations=new Map<string,any>(),accounts=new Map<string,any>();
  const initial={id:randomUUID(),projectId:'poc',createdAt:Date.now(),updatedAt:Date.now()};sessions.set(initial.id,initial);
  const projects=multiAgent?[{id:'demo',name:'RDP project',agentId:'rdp-01',online:true},{id:'demo',name:'VPS project',agentId:'vps-01',online:true}]:[{id:'poc',name:'Dummy worker only'},{id:'bot-check',name:'Bot check service API'}];
  await page.addInitScript(()=>{(window as any).Telegram={WebApp:{initData:'synthetic-owner-session',ready(){},expand(){},setHeaderColor(){},setBackgroundColor(){},onEvent(){},requestFullscreen(){this.isFullscreen=true;},isFullscreen:false}};});
@@ -11,6 +11,11 @@ async function setup(page:Page,{history=false,multiAgent=false}={}){
   const url=new URL(route.request().url()),body=route.request().postDataJSON();
   if(url.pathname.endsWith('/auth'))return route.fulfill({json:{token:'fake-owner-token-for-ui-test'}});
   if(url.pathname.endsWith('/state'))return route.fulfill({json:{agentId:multiAgent?'rdp-01':undefined,agents:multiAgent?[{id:'rdp-01',online:true,capabilities:['mini.remote']},{id:'vps-01',online:true,capabilities:['mini.remote','workspace.manage']}]:[],online:true,terminalFlowControl:true,projects,sessions:[...sessions.values()]}});
+  if(url.pathname.includes('/account/')){
+   const agentId=url.pathname.split('/account/')[1]!.split('/')[0]!;
+   if(url.pathname.endsWith('/check')){commands.push({action:'account-check',agentId});accounts.set(agentId,{busy:true,operations:[{status:'preparing'}]});return route.fulfill({json:{status:'pending'}});}
+   return route.fulfill({json:accounts.get(agentId)||{busy:false,state:{status:'signed_in'}}});
+  }
   if(url.pathname.endsWith('/workspace/operations')){
    commands.push(body);operations.set(body.id,{id:body.id,agentId:body.agentId,status:'running',stage:'cloning',polls:0});return route.fulfill({json:operations.get(body.id)});
   }
@@ -55,7 +60,7 @@ async function setup(page:Page,{history=false,multiAgent=false}={}){
    }else if(value.type==='close')ws.send(JSON.stringify({type:'state',status:'closed',sessionId:stream.sessionId}));
   });ws.onClose(()=>{stream.closed=true;});
  });
- const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));await page.goto('/mini-app');await expect(page.locator('#project-cards .project-card')).toHaveCount(2);return{sessions,commands,streams,errors,operations};
+ const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));await page.goto('/mini-app');await expect(page.locator('#project-cards .project-card')).toHaveCount(2);return{sessions,commands,streams,errors,operations,accounts};
 }
 test('starts with an explicit project picker and opens the second project once',async({page},testInfo)=>{
  const f=await setup(page);expect(f.commands).toHaveLength(0);await expect(page.locator('#project-picker')).toBeVisible();await page.screenshot({path:testInfo.outputPath('project-picker.png')});
@@ -125,4 +130,21 @@ test('shows provisioning failure and reads an existing receipt after reopening w
  await page.locator('[data-close="workspace-dialog"]').click();await page.locator('#add-project').click();await page.getByRole('button',{name:'Periksa penyiapan terakhir'}).click();
  await expect(page.locator('#workspace-result')).toContainText('GIT_AUTH_FAILED');expect(f.commands.filter((c:any)=>c.operation?.action==='project.apply')).toHaveLength(0);expect(f.errors).toEqual([]);
  await page.screenshot({path:'test-results/workspace-failure-'+test.info().project.name+'.png',fullPage:true});
+});
+
+
+test('shows an unknown VPS account operation and checks its status without submitting another check',async({page})=>{
+ const f=await setup(page,{multiAgent:true});f.accounts.set('vps-01',{busy:true,state:{status:'unknown'},operations:[{status:'unknown',code:'PROCESS_UNKNOWN'}]});
+ await page.locator('#check-agent-account').click();await page.getByRole('combobox',{name:'Agent',exact:true}).selectOption('vps-01');await page.getByRole('button',{name:'Periksa akun',exact:true}).click();
+ await expect(page.locator('#workspace-result')).toContainText('PROCESS_UNKNOWN');await expect(page.getByRole('button',{name:'Periksa akun',exact:true})).toBeDisabled();
+ await page.getByRole('button',{name:'Periksa status lagi',exact:true}).click();await expect(page.locator('#workspace-result')).toContainText('pemeriksaan tertahan');expect(f.commands.filter(c=>c.action==='account-check')).toHaveLength(0);
+ f.accounts.set('vps-01',{busy:false,state:{status:'signed_in',accountMasked:'d***@e***.test'}});await page.getByRole('button',{name:'Periksa status lagi',exact:true}).click();
+ await expect(page.locator('#workspace-result')).toContainText('Terhubung, Dad');await expect(page.getByRole('button',{name:'Periksa akun',exact:true})).toBeEnabled();expect(f.errors).toEqual([]);
+});
+
+test('replaces the account spinner with an explicit timeout and keeps retries read-only',async({page})=>{
+ const f=await setup(page,{multiAgent:true});await page.clock.install();
+ await page.locator('#check-agent-account').click();await page.getByRole('combobox',{name:'Agent',exact:true}).selectOption('vps-01');await page.getByRole('button',{name:'Periksa akun',exact:true}).click();await expect(page.locator('#workspace-result')).toContainText('Kids sedang memeriksa akun');
+ for(let i=0;i<91;i++){await page.clock.runFor(1000);}
+ await expect(page.locator('#workspace-result')).toContainText('90 detik');await expect(page.getByRole('button',{name:'Periksa akun',exact:true})).toBeDisabled();expect(f.commands.filter(c=>c.action==='account-check')).toHaveLength(1);
 });

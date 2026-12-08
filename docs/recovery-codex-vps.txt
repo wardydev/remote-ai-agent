@@ -1,0 +1,109 @@
+PEMULIHAN AKUN CODEX VPS: PROCESS_UNKNOWN
+=======================================
+
+Kasus: vps-01, operasi check f2eb8a74-1def-4678-b4cc-e99334376cc6.
+Controller masih menyimpan active_operation_id; terminal diblokir sampai operasi
+lama ditutup secara terverifikasi. Login ChatGPT tidak perlu dihapus.
+
+Penyebab yang sudah dikonfirmasi: CODEX_EXECUTABLE menunjuk launcher npm codex.js.
+Pemeriksaan lama mengharapkan path tersebut sama dengan executable OS. Linux ps
+juga dapat mengembalikan basename, bukan path. Perbaikan sekarang menelusuri paket
+npm ke binary native dan membaca /proc/PID/exe, tanpa menonaktifkan verifikasi PID,
+waktu lahir, atau sandbox.
+
+1. UPDATE SOURCE SETELAH COMMIT TERBARU TERSEDIA DI REPOSITORY
+-----------------------------------------------------------
+Jalankan sebagai root pada VPS, bukan Windows RDP. Tutup sesi Mini App VPS dahulu.
+
+cd /home/akunbox-arkad/htdocs/arkad.akunbox.cloud
+pm2 stop arkad-agent-vps
+git status --short
+git pull --ff-only
+pnpm install --frozen-lockfile
+pnpm build
+
+Jangan reset perubahan lokal secara paksa. Pertahankan .env, .env.agent-vps,
+AGENT_DATA_DIR existing, SQLite, vault, dan CODEX_HOME. Tidak ada migrasi database
+baru khusus perbaikan ini; versi schema tetap 10 dari update sebelumnya.
+
+2. UJI PEMBACAAN AKUN TANPA MODEL ATAU LOGIN ULANG
+------------------------------------------------
+ENV_FILE=.env.agent-vps pnpm codex:account-check
+
+Harapan: identityVerified=true, authenticated=true, noModel=true. Executable
+seharusnya menunjuk binary native vendor, bukan bin/codex.js. Ini proses diagnostik
+terpisah, tidak mengubah status operasi yang tertahan pada ledger.
+Jika CODEX_NOT_FOUND, periksa apakah paket native Codex tersedia/dapat dieksekusi.
+Jangan menunjuk file JavaScript lain atau mematikan pemeriksaan identitas.
+
+3. INSPEKSI OPERASI LAMA SECARA READ-ONLY
+---------------------------------------
+ENV_FILE=.env.agent-vps pnpm codex:auth-inspect f2eb8a74-1def-4678-b4cc-e99334376cc6
+
+Script membaca ledger existing tanpa mengambil lease Agent dan hanya menampilkan
+ID/status/kode/PID/jenis kandidat. Tidak menampilkan email, token atau argv mentah.
+
+Jika candidates kosong dan recordedProcess tidak masih hidup, lanjut langkah 4.
+Jika candidates berisi app-server/npm-launcher/unverified, tinjau PID terlebih
+dahulu. Bisa ada proses dari sesi lain; jangan memakai pkill node/pkill codex.
+Untuk PID yang sudah Dad pastikan milik pemeriksaan lama, hentikan secara terarah:
+
+kill -TERM PID_YANG_SUDAH_DIPASTIKAN
+
+Jalankan auth-inspect lagi sampai proses terkait tidak ada. Jika identitas tidak
+dapat dipastikan, hentikan di sini dan tinjau hasil inspeksi; jangan paksa recovery.
+Recovery menolak proses dengan PID+waktu lahir sama walau executable-nya berubah.
+Recovery juga menolak kandidat Codex yang masih hidup walaupun root tercatat sudah
+hilang, karena turunan orphan belum dapat dipastikan berhenti.
+
+4. TUTUP OPERASI LOKAL MELALUI RECOVERY YANG DIAUDIT
+--------------------------------------------------
+Agent VPS harus masih berhenti. Jalankan HANYA setelah langkah 3 membuktikan
+proses terkait telah berhenti:
+
+ENV_FILE=.env.agent-vps pnpm codex:auth-resolve f2eb8a74-1def-4678-b4cc-e99334376cc6 --confirm-codex-stopped
+
+Harapan: Local recovery recorded. Hasil lama ditandai interrupted, sequence naik,
+credential tidak dibaca/dihapus, login/logout tidak diulang. Jangan menjalankan
+recovery pada registry/data Windows atau menggunakan direktori data baru.
+
+5. RESTART CONTROLLER, LALU AGENT VPS
+------------------------------------
+ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pm2 restart remote-ai-controller --update-env
+ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env.agent-vps pm2 restart arkad-agent-vps --update-env
+pm2 save
+pm2 logs arkad-agent-vps --lines 20 --nostream
+pm2 logs remote-ai-controller --lines 20 --nostream
+
+Agent mengirim hasil recovery ke Controller; setelah diterima, reservasi operasi
+aktif dilepas. Buka Mini App > Periksa Codex Agent > vps-01 > Periksa status lagi.
+Setelah status tidak busy, klik Periksa akun sekali. Akun seharusnya terverifikasi.
+Buka percakapan baru pada project VPS, lalu Terminal.
+
+6. JIKA LEDGER LOKAL HILANG (BUKAN LANGKAH NORMAL)
+------------------------------------------------
+Periksa ENV_FILE/AGENT_DATA_DIR/backup lebih dahulu. Pemulihan Controller hanya
+untuk operator yang sudah memastikan Controller, target Agent, dan seluruh proses
+Codex terkait berhenti. Script mendukung target Agent eksplisit agar tidak mengenai
+rdp-01. Gunakan ENV_FILE Controller, bukan .env.agent-vps:
+
+pm2 stop remote-ai-controller
+ENV_FILE=.env pnpm codex:auth-resolve-controller f2eb8a74-1def-4678-b4cc-e99334376cc6 --confirm-agent-and-codex-stopped --agent-id vps-01
+
+Jangan memakai langkah ini jika local recovery langkah 4 masih bisa dilakukan.
+Jangan mengedit active_operation_id secara manual atau menghapus tabel.
+
+7. MEMBACA DIAGNOSTIK ACK
+------------------------
+Log Controller sekarang memuat agentId, sessionId, code dan jumlah pesan yang
+dibatasi. Sesi yang gagal diberi jeda pemrosesan, datanya tidak dihapus/di-ACK palsu.
+
+WORKSPACE_MISMATCH / UNKNOWN_SESSION: periksa asal sesi dan database Controller
+yang dipakai sebelumnya. Bisa berasal dari pengujian lokal/ngrok; belum otomatis
+membuktikan masalah vps-01. Jangan menghapus outbox/ledger tanpa review.
+ER_NO_SUCH_TABLE / ER_BAD_FIELD_ERROR: verifikasi migrasi database Controller.
+MINI_DATA_DECRYPT_FAILED: periksa pemakaian MINI_APP_DATA_KEY yang asli.
+Error database lain: periksa koneksi/izin berdasarkan kode yang disanitasi.
+
+UI kini menunjukkan operasi unknown beserta kode, atau batas waktu 90 detik.
+Periksa status lagi hanya GET, tidak membuat operasi akun baru atau mengulang login.

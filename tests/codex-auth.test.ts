@@ -37,6 +37,12 @@ describe('Codex account coordination without real login',()=>{
   expect(result.state.status).toBe('signed_in');expect(result.identityChanged).toBe(true);expect(result.state.accountMasked).toBe('n***@e***.test');expect(f.auth.challenge()).toBeUndefined();expect(f.ledger.process('bot-check/api')).toEqual(process);
   f.ledger.authAck(command.id,result.sequence);expect(f.ledger.authOutbox()).toEqual([]);
  });
+ it('does not clear recovery when the same process birth is still alive with a changed executable identity',async()=>{
+  const f=fixture();f.failClose();const command=f.command('check');f.auth.execute(command);await vi.waitFor(()=>expect(f.ledger.authOperation(command.id)?.progress.status).toBe('unknown'));
+  const old=f.ledger.authOperation(command.id)!;expect(old.identity).toBeDefined();const stopTree=vi.fn(async()=>{});
+  const auth=new CodexAuthCoordinator(f.ledger,'private-hmac-secret',{quiesceUsage:async()=>true,inspector:{list:async()=>[{...old.identity!,executable:'/canonical/new-codex'}],stopTree}});
+  await auth.recover();expect(f.ledger.authOperation(command.id)?.progress.status).toBe('unknown');expect(stopTree).not.toHaveBeenCalled();
+ });
  it('connect does not silently replace an already connected account',async()=>{
   const f=fixture();const command=f.command('connect');f.auth.execute(command);expect((await f.wait(command)).code).toBe('ALREADY_CONNECTED');expect(f.calls).not.toContain('account/login/start');expect(f.calls).not.toContain('account/logout');
  });

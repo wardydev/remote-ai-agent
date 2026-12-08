@@ -1,3 +1,4 @@
+import {canonicalCodexExecutable} from './codex-executable.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -58,9 +59,16 @@ export function resolveCodexExecutable(override?: string): string {
       || (process.platform === 'win32' && path.extname(override).toLowerCase() !== '.exe')) {
       throw new UsageReadError('CODEX_NOT_FOUND');
     }
-    return override;
+    if(process.platform==='win32')return override;
+    try{return canonicalCodexExecutable(override);}catch{throw new UsageReadError('CODEX_NOT_FOUND');}
   }
-  if (process.platform !== 'win32') return 'codex';
+  if (process.platform !== 'win32') {
+    for(const directory of (process.env.PATH??'').split(path.delimiter).filter(Boolean)){
+      const candidate=path.join(directory,'codex');if(!path.isAbsolute(candidate)||!existsSync(candidate))continue;
+      try{return canonicalCodexExecutable(candidate);}catch{throw new UsageReadError('CODEX_NOT_FOUND');}
+    }
+    return 'codex'; // Let spawn report ENOENT when no PATH entry exists.
+  }
   const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
   const triple = arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
   const npmRoots = [

@@ -27,6 +27,8 @@
     "analysis:sandbox-check": "pnpm --filter @remote/protocol build && node --import tsx scripts/analysis-sandbox-check.ts",
     "analysis:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/analysis-config-check.ts",
     "codex:auth-check": "pnpm --filter @remote/protocol build && node --import tsx scripts/codex-auth-check.ts",
+    "codex:account-check": "pnpm --filter @remote/protocol build && node --import tsx scripts/check-codex-account.ts",
+    "codex:auth-inspect": "pnpm --filter @remote/protocol build && node --import tsx scripts/inspect-codex-auth.ts",
     "codex:auth-resolve": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-codex-auth.ts",
     "codex:auth-resolve-controller": "pnpm --filter @remote/protocol build && node --import tsx scripts/resolve-codex-auth-controller.ts",
     "telegram:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/telegram-check.ts",
