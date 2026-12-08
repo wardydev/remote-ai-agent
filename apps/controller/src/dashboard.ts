@@ -10,10 +10,11 @@ import type { TaskService } from './tasks.js';
 import type { AgentRegistry } from './agents.js';
 import type { RegistryManagement, TelemetryCache } from './registry-management.js';
 import type { UsageService } from './usage.js';
+import type {CodexAuthGroups} from './codex-auth-groups.js';
 import type { CodexAuthService } from './codex-auth-service.js';
 
 export function installDashboard(app: FastifyInstance,config: ControllerConfig,services: {
-  tasks: TaskService; registry: AgentRegistry; registryManagement: RegistryManagement; telemetry: TelemetryCache; usage: UsageService;codexAuth?:CodexAuthService;credentials?:CredentialService;
+  tasks: TaskService; registry: AgentRegistry; registryManagement: RegistryManagement; telemetry: TelemetryCache; usage: UsageService;codexAuth?:CodexAuthService;authGroups?:CodexAuthGroups;authServices?:Map<string,CodexAuthService>;credentials?:CredentialService;
 }) {
   const salt = randomBytes(16); const password = scryptSync(config.DASHBOARD_PASSWORD!,salt,32);
   const sessions = new Map<string,number>(); const attempts = new Map<string,{ count: number; until: number }>();
@@ -116,10 +117,18 @@ export function installDashboard(app: FastifyInstance,config: ControllerConfig,s
     return { requested: await services.tasks.store.cancel?.(id,actor) ?? false };
   }));
   app.get('/dashboard/api/usage',safe(async () => services.usage.read(services.tasks.agentId)));
+  app.get('/dashboard/api/codex/accounts',safe(async()=>services.authGroups?services.authGroups.view():{enabled:false}));
+  app.post('/dashboard/api/codex/groups',safe(async request=>{
+    const input=z.object({id:z.string().uuid(),sourceAgentId:resourceId,targetAgentIds:z.array(resourceId).min(1).max(8),confirmed:z.boolean(),mode:z.enum(['switch','share']).default('switch')}).strict().parse(request.body);
+    if(!services.authGroups)throw new Error('CODEX_AUTH_UNAVAILABLE');return services.authGroups.start(input.id,input.sourceAgentId,input.targetAgentIds,input.confirmed,input.mode);
+  }));
+  app.post('/dashboard/api/codex/groups/:id/cancel',safe(async request=>{
+    const {id}=z.object({id:z.string().uuid()}).parse(request.params);if(!services.authGroups)throw new Error('CODEX_AUTH_UNAVAILABLE');return {requested:await services.authGroups.cancel(id)};
+  }));
   app.get('/dashboard/api/codex/auth',safe(async()=>services.codexAuth?services.codexAuth.view(true):{enabled:false}));
   app.post('/dashboard/api/codex/auth',safe(async request=>{
-    const input=z.object({id:z.string().uuid(),action:z.enum(['check','connect','switch','logout','test']),confirmed:z.boolean().default(false)}).strict().parse(request.body);
-    if(!services.codexAuth)throw new Error('CODEX_AUTH_UNAVAILABLE');return services.codexAuth.request(input.id,input.action,input.confirmed);
+    const input=z.object({id:z.string().uuid(),action:z.enum(['check','connect','switch','logout','test']),agentId:resourceId.optional(),confirmed:z.boolean().default(false)}).strict().parse(request.body);
+    const service=input.agentId?services.authServices?.get(input.agentId):services.codexAuth;if(!service)throw new Error('CODEX_AUTH_UNAVAILABLE');return service.request(input.id,input.action,input.confirmed);
   }));
   app.post('/dashboard/api/codex/auth/:id/cancel',safe(async request=>{
     const {id}=z.object({id:z.string().uuid()}).parse(request.params);if(!services.codexAuth)throw new Error('CODEX_AUTH_UNAVAILABLE');return {requested:await services.codexAuth.cancel(id)};

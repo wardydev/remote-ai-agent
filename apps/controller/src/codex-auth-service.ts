@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { authTerminal,codexAuthActionSchema,type CodexAuthChallenge,type CodexAuthProgress,type CodexAuthState } from '@remote/protocol';
+import { authTerminal,codexAuthActionSchema,type CodexAuthChallenge,type CodexAuthProgress,type CodexAuthState,type CodexAuthCommand } from '@remote/protocol';
 import type { AuthStore } from './codex-auth-store.js';
 import type { AgentRegistry } from './agents.js';
 import type { UsageService } from './usage.js';
 export class CodexAuthService{
+ groupGuard?:()=>Promise<boolean>;
  private challenge?:CodexAuthChallenge;private ticking=false;private closed=false;private syncedAt=0;
  constructor(readonly store:AuthStore,private readonly agents:AgentRegistry,readonly agentId:string,readonly actorId:string,private readonly send:(id:string,message:object)=>boolean,private readonly usage:UsageService){}
  available():boolean{return !!this.agents.list().find(agent=>agent.id===this.agentId&&agent.online&&agent.capabilities?.includes('codex.auth'));}
@@ -14,9 +15,10 @@ export class CodexAuthService{
    stale:!agent?.online||!current.state||current.state.status==='unknown'||Date.now()-Date.parse(current.state.checkedAt)>300000,
    ...(withChallenge&&available&&active?.status==='waiting_user'&&challenge?.operationId===active.command.id&&challenge.generation===current.state?.generation&&Date.parse(challenge.expiresAt)>Date.now()?{challenge}:{})};
  }
- async request(id:string,action:string,confirmed=false){if(this.closed||!this.available())throw new Error('CODEX_AUTH_UNAVAILABLE');const parsed=codexAuthActionSchema.parse(action);
-  if(['switch','logout'].includes(parsed)&&!confirmed)throw new Error('CONFIRMATION_REQUIRED');
-  const record=await this.store.create(this.agentId,{id,actorId:this.actorId,action:parsed,expiresAt:new Date(Date.now()+(['connect','switch'].includes(parsed)?600000:90000)).toISOString()});
+ async request(id:string,action:string,confirmed=false,context?:Pick<CodexAuthCommand,'transfer'|'expiresAt'>){if(this.closed||!this.available())throw new Error('CODEX_AUTH_UNAVAILABLE');const parsed=codexAuthActionSchema.parse(action);
+  if(['switch','logout','share','receive'].includes(parsed)&&!confirmed)throw new Error('CONFIRMATION_REQUIRED');
+  if(!context&&this.groupGuard&&await this.groupGuard())throw new Error('CODEX_BUSY');
+  const record=await this.store.create(this.agentId,{id,actorId:this.actorId,action:parsed,...(context?.transfer?{transfer:context.transfer}:{}),expiresAt:context?.expiresAt??new Date(Date.now()+(['connect','switch'].includes(parsed)?600000:90000)).toISOString()});
   if(!authTerminal(record.status))this.usage.authGate(this.agentId,true);return record;
  }
  async progress(event:CodexAuthProgress):Promise<boolean>{if(event.command.actorId!==this.actorId)return false;const accepted=await this.store.progress(this.agentId,event);if(accepted){if(authTerminal(event.status)||event.status==='unknown')this.challenge=undefined;await this.gate();}return accepted;}

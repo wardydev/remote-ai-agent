@@ -1,0 +1,104 @@
+AKUN CODEX BERSAMA: SATU OTORISASI UNTUK WINDOWS DAN VPS
+
+Perilaku
+- Dashboard > Akun Codex menampilkan setiap Agent yang dikonfigurasi pada Controller.
+- Pilih sumber login (default vps-01), lalu Ganti akun semua Agent.
+- Penerima dipersiapkan terlebih dahulu. Ketika semua siap, sumber mengeluarkan akun
+  lamanya dan memulai satu device-code login. Buka halaman resmi OpenAI dari dashboard
+  dan masukkan kode yang ditampilkan di halaman OpenAI. Kode bukan token permanen
+  dan tidak dimasukkan kembali ke dashboard.
+- Sumber menutup proses autentikasi miliknya, membaca cache kredensial lengkap dan
+  mengenkripsinya untuk kunci sementara setiap penerima (X25519 + AES-256-GCM).
+- Controller meneruskan paket tanpa dapat membukanya. Token dan paket terenkripsi
+  tidak disimpan pada MySQL, jurnal SQLite, histori dashboard, atau log aplikasi.
+  Metadata grup/operasi dan kunci PUBLIK dapat disimpan untuk rekonsiliasi.
+- Penerima memasang cache secara atomik dengan izin privat, membuka proses Codex
+  baru, memeriksa identitas yang sama dan meminta informasi limit dari provider.
+  Tidak ada permintaan model berbayar pada alur ini. Uji model tetap tindakan terpisah.
+- Hasil setiap Agent ditampilkan. Kegagalan satu penerima tidak menghapus keberhasilan
+  Agent lain. Tombol Terapkan akun sumber ke Agent yang gagal memakai akun sumber
+  yang sedang aktif, tanpa login browser baru.
+
+Persyaratan
+- Controller dan SEMUA Agent harus diperbarui. Agent baru mengiklankan codex.auth.transfer.
+- Controller memakai MySQL dengan migration 11. CODEX_AUTH_ENABLED=true tetap berlaku.
+- Tiap Agent harus efektif menggunakan konfigurasi tingkat atas Codex:
+    cli_auth_credentials_store = "file"
+  Edit config.toml milik pengguna OS yang menjalankan Agent, sebelum bagian [section].
+  Jika CODEX_HOME ditetapkan, gunakan direktori tersebut. Lokasi standar:
+    VPS/root: /root/.codex/config.toml
+    Windows pada instalasi Dad: C:\Users\Administrator\.codex\config.toml
+  Sistem menolak auto/keyring/ephemeral sebelum logout sumber; tidak mengubah store
+  atau menyalin isi Windows Credential Manager secara diam-diam. Perubahan ke file
+  dapat membuat sesi keyring lama tidak terbaca; setelah konfigurasi, gunakan login
+  bersama untuk memasang akun baru. Jangan hapus keyring/auth.json secara manual.
+- Agent online, tidak ada investigasi/tugas Codex yang belum selesai, serta tidak ada
+  terminal Mini App aktif. Tutup juga Codex eksternal yang memakai CODEX_HOME sama.
+- Cache harus berupa kredensial ChatGPT lengkap, termasuk refresh token dan account_id,
+  serta muat dalam batas paket protokol 16 KiB. API key dan access token tunggal ditolak.
+- Tidak diperlukan variabel token baru pada ENV_FILE. AGENT_CREDENTIALS tetap berisi
+  token koneksi masing-masing Agent, bukan token akun ChatGPT.
+
+Update VPS (Controller dan Agent pada direktori repo yang sama)
+1. Selesaikan tugas aktif. Stop proses yang memakai kode lama sebelum update protokol:
+    cd /home/akunbox-arkad/htdocs/arkad.akunbox.cloud
+    pm2 stop remote-ai-controller arkad-agent-vps
+    git pull --ff-only
+    pnpm install --frozen-lockfile
+    pnpm build
+2. Jalankan migrasi dengan ENV_FILE Controller yang berisi pengaturan MySQL:
+    ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pnpm db:migrate
+    ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pnpm db:verify
+   Gunakan nama ENV_FILE Controller yang sebenarnya bila berbeda. Jangan memakai
+   .env.agent-vps untuk migrasi jika file itu tidak berisi pengaturan MySQL Controller.
+3. Periksa config.toml Codex pada kedua mesin seperti persyaratan di atas.
+4. Perbarui Agent Windows sebelum memakai tombol bersama. Dalam PowerShell pada
+   direktori repo Agent, hentikan Agent melalui cara yang saat ini digunakan, lalu:
+    cd C:\Users\Administrator\Downloads\remote-ai-agent
+    git pull --ff-only
+    pnpm install --frozen-lockfile
+    pnpm build
+   Jalankan kembali Agent memakai ENV_FILE/pengguna OS dan mekanisme startup lama.
+   Untuk menjalankan foreground (pastikan tidak ada instance autostart lain):
+    $env:ENV_FILE = (Resolve-Path .env.agent).Path
+    pnpm.cmd --filter @remote/agent start
+5. Jalankan kembali VPS:
+    ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pm2 restart remote-ai-controller --update-env
+    ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env.agent-vps pm2 restart arkad-agent-vps --update-env
+    pm2 save
+   Muat ulang dashboard. Pastikan rdp-01 dan vps-01 online dan tidak meminta update Agent.
+
+Batal, gangguan dan restart
+- Batal sebelum penerima siap tidak memulai logout sumber. Setelah sumber logout,
+  akun lamanya tidak dipulihkan otomatis jika login gagal/dibatalkan.
+- Penerima tidak melakukan account/logout terhadap kredensial yang dibagikan.
+  Verifikasi impor gagal: cache sebelumnya dipulihkan jika tidak ada penulisan lain
+  dan proses autentikasi sudah dipastikan berhenti. Jika kondisi proses tidak pasti,
+  status unknown memerlukan pemeriksaan lokal; jangan menimpa cache secara otomatis.
+- Pengiriman ulang hanya memakai UUID operasi yang sama. Login/logout unknown tidak
+  dijalankan ulang. Metadata operasi selamat dari Controller restart; Agent yang tetap
+  hidup mengirim ulang offer/paket sementara sampai batas waktu sepuluh menit.
+- Kunci penerima dan paket sumber hanya berada dalam memori. Jika Agent restart,
+  operasi yang belum pasti tidak diputar ulang atau diberi status sukses. Periksa akun
+  aktual dan selesaikan rekonsiliasi sebelum memulai percobaan baru.
+- Permintaan pergantian akun individual ditolak selama grup aktif. Aplikasi proyek
+  yang dikelola supervisor tidak dihentikan oleh pergantian akun.
+
+Batas validasi dan penerimaan produksi
+- Tes lokal meliputi satu login sumber hingga dua identitas yang sama terverifikasi,
+  enkripsi/routing/expiry, deduplikasi, pembatalan, penolakan keyring, rollback cache,
+  kegagalan sebagian, Controller restart, API owner/origin, MySQL nyata dan UI browser.
+- Tes lokal tidak melakukan otorisasi akun OpenAI nyata atau mengganti akun produksi.
+- Native Codex tetap mengelola refresh token pada setiap mesin. Implementasi ini tidak
+  menambahkan broker refresh terpusat. Kredensial hasil login dibagikan sebagai cache;
+  jangan menganggap refresh bersamaan pada dua mesin telah terbukti stabil.
+- Setelah deploy, selesaikan satu login melalui dashboard; periksa kedua identitas dan
+  lakukan Uji Codex pada masing-masing Agent (pemakaian model dihitung pada akun).
+  Setelah Codex melakukan refresh normal, periksa keduanya kembali, termasuk penggunaan
+  berdekatan. Jangan mengedit expiry/token untuk memaksa refresh pada produksi.
+- Jika muncul kegagalan refresh atau sesi dicabut, jangan otomatis menimpa akun dari
+  snapshot lama. Periksa akun sumber yang masih valid; gunakan penerapan ulang hanya
+  pada penerima yang gagal, atau otorisasi baru jika kredensial sumber sudah tidak valid.
+- Logout/revoke pada akun atau perangkat yang memakai kredensial bersama dapat
+  memengaruhi sesi lain. Alur login masing-masing Agent tetap tersedia bila pemakaian
+  cache bersama tidak sesuai untuk akun tersebut.

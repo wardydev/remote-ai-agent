@@ -6,6 +6,8 @@ Dashboard privat untuk Agent, project, script, task, log, dan pendaftaran script
 
 Modul [Akun Codex](docs/codex-account.md) menambahkan login/ganti akun ChatGPT melalui tautan device-code yang dapat dibuka dari Mac, pemeriksaan akun, logout, dan uji model. Aktivasi pertama memerlukan migration 4 dan `CODEX_AUTH_ENABLED=true` pada Controller serta Agent; pergantian akun selanjutnya dilakukan dari dashboard.
 
+Untuk sekali otorisasi yang diterapkan ke Windows dan VPS, gunakan [akun Codex bersama](docs/codex-shared-account.txt). Fitur ini memerlukan migration 11, pembaruan Controller serta kedua Agent, dan penyimpanan kredensial `file`; pengujian refresh token di dua mesin tetap diperlukan.
+
 ## Yang sudah diimplementasikan
 
 - Monorepo TypeScript: Controller Fastify, Agent native Node.js, shared protocol Zod.

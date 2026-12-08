@@ -31,7 +31,7 @@ export function startAgent(config: AgentConfig, options: {
   const codingEnabled = config.CODING_ENABLED==='true'||(config.CODING_ENABLED==='auto'&&config.CODEX_AUTH_ENABLED==='true'&&config.SCRIPT_CONTROL_ENABLED==='true');
   const testingEnabled = config.SERVICE_TESTING_ENABLED==='true'||(config.SERVICE_TESTING_ENABLED==='auto'&&config.SCRIPT_CONTROL_ENABLED==='true');
   const tasks = config.SCRIPT_CONTROL_ENABLED === 'true'
-    ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE,{enabled:config.CODEX_AUTH_ENABLED==='true',quiesceUsage,codingEnabled:codingEnabled,testingEnabled:testingEnabled,oneShotEnabled}) : undefined;
+    ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE,{enabled:config.CODEX_AUTH_ENABLED==='true',agentId:config.AGENT_ID,quiesceUsage,codingEnabled:codingEnabled,testingEnabled:testingEnabled,oneShotEnabled}) : undefined;
   if(tasks&&config.REMOTE_CODEX_ENABLED==='true')mini=new MiniRuntime(tasks.registry,tasks.ledger,path.resolve(config.AGENT_DATA_DIR!),config.CODEX_EXECUTABLE,config.REMOTE_TERMINAL_ENABLED==='true',()=>!tasks.auth?.blocksAnalysis());
   const workspaces=tasks&&config.WORKSPACE_MANAGEMENT_ENABLED==='true'?new WorkspaceManager(tasks.registry,tasks.ledger,tasks.vault,config.WORKSPACE_ROOT!,{cloudpanel:config.CLOUDPANEL_ENABLED==='true',clpctl:config.CLOUDPANEL_EXECUTABLE,allowedRoots:JSON.parse(config.WORKSPACE_ALLOWED_ROOTS)}):undefined;
   if(workspaces)workspaces.processes=new ManagedProcesses(tasks!.registry,tasks!.ledger,path.resolve(config.AGENT_DATA_DIR!));
@@ -83,6 +83,8 @@ export function startAgent(config: AgentConfig, options: {
       }
       if(registered&&tasks?.auth&&ws.readyState===WebSocket.OPEN){
         for(const payload of tasks.ledger.authOutbox()){if(ws.bufferedAmount>MAX_PAYLOAD_BYTES*8)break;ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'codex.auth.progress',payload}));}
+        const offer=tasks.auth.transferOffer();if(offer)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'codex.auth.transfer.offer',payload:offer}));
+        for(const payload of tasks.auth.transferBundles()){if(ws.bufferedAmount>MAX_PAYLOAD_BYTES*8)break;ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'codex.auth.transfer.bundle',payload}));}
         const challenge=tasks.auth.challenge();if(challenge)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'codex.auth.challenge',payload:challenge}));
       }
     };
@@ -103,7 +105,7 @@ export function startAgent(config: AgentConfig, options: {
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth']:[]),...(workspaces?['workspace.manage']:[]),...(mini?['mini.remote',...(config.REMOTE_TERMINAL_ENABLED==='true'?['mini.terminal']:[])]:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth','codex.auth.transfer']:[]),...(workspaces?['workspace.manage']:[]),...(mini?['mini.remote',...(config.REMOTE_TERMINAL_ENABLED==='true'?['mini.terminal']:[])]:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));
@@ -131,10 +133,11 @@ export function startAgent(config: AgentConfig, options: {
           if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:config.AGENT_ID,timestamp:new Date().toISOString(),type:'credential.result',payload:result}));
         });return;
       }
+      if(event.type==='codex.auth.transfer.deliver'||event.type==='codex.auth.transfer.release'){if(registered&&tasks?.auth){if(event.type==='codex.auth.transfer.deliver')tasks.auth.acceptTransfer(event.payload);else tasks.auth.releaseTransfer(event.payload.operationId);}return;}
       if(event.type==='codex.auth.command'||event.type==='codex.auth.sync'||event.type==='codex.auth.cancel'||event.type==='codex.auth.ack'){
         if(!registered||!tasks?.auth){ws.close(1008,'Codex authentication capability unavailable');return;}
         try{
-          if(event.type==='codex.auth.command')tasks.auth.execute(event.payload);
+      if(event.type==='codex.auth.command')tasks.auth.execute(event.payload);
           else if(event.type==='codex.auth.cancel')tasks.auth.cancel(event.payload.operationId,event.payload.actorId);
           else if(event.type==='codex.auth.ack')tasks.ledger.authAck(event.payload.operationId,event.payload.sequence);
           else void tasks.auth.recover().then(()=>{

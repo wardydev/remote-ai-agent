@@ -32,14 +32,14 @@ export class AgentTaskRuntime {
   private stopped = false;
   private authStopping=false;
   private readonly leaseTimer: ReturnType<typeof setInterval>;
-  constructor(directory: string, registryFile: string, secret: string, codexExecutable?: string,authOptions?:{enabled:boolean;quiesceUsage:()=>Promise<boolean>;codingEnabled?:boolean;testingEnabled?:boolean;oneShotEnabled?:boolean}) {
+  constructor(directory: string, registryFile: string, secret: string, codexExecutable?: string,authOptions?:{enabled:boolean;agentId?:string;quiesceUsage:()=>Promise<boolean>;codingEnabled?:boolean;testingEnabled?:boolean;oneShotEnabled?:boolean}) {
     this.registry = new ScriptRegistry(registryFile);
     this.ledger = new ExecutionLedger(path.join(directory,'agent.sqlite'));
     const secrets = Object.entries(process.env).filter(([key]) => /TOKEN|PASSWORD|SECRET|API_KEY/i.test(key)).map(([,value]) => value ?? '');
     this.knownSecrets=secrets;
     const logs = new WorkerLogs(path.join(directory,'logs'),secrets);
     this.analysis = new CodexAnalysis(this.registry,this.ledger,logs,directory,secrets,codexExecutable,undefined,undefined,()=>this.auth?{generation:this.auth.state().generation,credentialStore:this.auth.credentialStore}:undefined);
-    if(authOptions?.enabled)this.auth=new CodexAuthCoordinator(this.ledger,secret,{executable:codexExecutable,quiesceUsage:authOptions.quiesceUsage});
+    if(authOptions?.enabled)this.auth=new CodexAuthCoordinator(this.ledger,secret,{executable:codexExecutable,agentId:authOptions.agentId,quiesceUsage:authOptions.quiesceUsage});
     this.vault=new CredentialVault(directory,cookie=>{const values=[cookie,...cookie.split(';').map(part=>part.slice(part.indexOf('=')+1).trim())];for(const value of values.filter(value=>value.length>=6)){for(const variant of [value,encodeURIComponent(value),Buffer.from(value).toString('base64')])if(!secrets.includes(variant))secrets.push(variant);}});this.privacyReady=this.vault.primeSecrets().then(()=>true,()=>false);this.workflow=new CodeWorkflow(this.registry,this.ledger,this.analysis,directory,secret,codexExecutable,undefined,secrets);
     this.scripts=new ScriptExecution(this.registry,this.ledger,this.analysis,directory,secret,secrets);
     this.supervisor = new ScriptSupervisor(this.registry,this.ledger,logs,secret,undefined,undefined,undefined,task => ['script-plan','script-run'].includes(task.payload.action)?authOptions?.oneShotEnabled?(task.payload.action==='script-plan'?this.scripts.plan(task):this.scripts.run(task)):Promise.resolve({code:'POLICY_DENIED'}):task.payload.action==='analyze'?this.analysis.run(task):task.payload.action==='service-test'?(authOptions?.testingEnabled?testService(task,this.registry,this.vault):Promise.resolve({code:'POLICY_DENIED'})):authOptions?.codingEnabled?this.workflow.run(task):Promise.resolve({code:'POLICY_DENIED'}));

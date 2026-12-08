@@ -7,7 +7,7 @@ const database = createDatabase();
 try {
   if (process.argv.includes('--migrate')) await migrateDatabase(database);
   await verifyDatabase(database);
-  console.log('MySQL schema ready: raa_* tables, migrations 1–10. Existing database/data retained.');
+  console.log('MySQL schema ready: raa_* tables, migrations 1–11. Existing database/data retained.');
 } catch (error) {
   const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : 'SCHEMA_OR_CONNECTION_ERROR';
   console.error(`Database operation failed (${/^[A-Z0-9_]+$/.test(code) ? code : 'DATABASE_ERROR'}). Credentials/raw SQL error omitted.`);

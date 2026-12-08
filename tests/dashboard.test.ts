@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { afterEach,describe,expect,it,vi } from 'vitest';
 import { controllerConfigSchema } from '../apps/controller/src/config.js';
 import { createController } from '../apps/controller/src/server.js';
+import type {AuthGroup,AuthGroupStore} from '../apps/controller/src/codex-auth-groups.js';
 import type { TaskStore,TaskRecord,RegistryChangeRecord } from '../apps/controller/src/task-store.js';
 import type { RegistrySnapshot,RegistryChange,TaskPayload } from '../packages/protocol/src/index.js';
 const cleanup:Array<()=>Promise<unknown>>=[];afterEach(async()=>{vi.restoreAllMocks();for(const close of cleanup.splice(0).reverse())await close();});
 const password='fixture-dashboard-password-123';const origin='http://127.0.0.1:3000';
-async function fixture(overrides:Record<string,string>={},auth?:TaskStore['auth']){
+async function fixture(overrides:Record<string,string>={},auth?:TaskStore['auth'],groupStore?:AuthGroupStore){
  const config=controllerConfigSchema.parse({AGENT_ID:'rdp-01',AGENT_TOKEN:'a'.repeat(64),TASKS_ENABLED:'true',TELEGRAM_OWNER_ID:'123',DASHBOARD_ENABLED:'true',DASHBOARD_PASSWORD:password,LOG_LEVEL:'silent',...overrides});
  const snapshot:RegistrySnapshot={configRevision:'a'.repeat(64),projects:[{id:'bot-check',name:'Fixture project',runtimes:['node'],scripts:[{id:'api',role:'api',type:'long-running'}]}]};
  const records:TaskRecord[]=[];const changes:RegistryChangeRecord[]=[];
@@ -17,7 +18,7 @@ async function fixture(overrides:Record<string,string>={},auth?:TaskStore['auth'
   registryChanges:vi.fn(async()=>changes),createRegistryChange:vi.fn(async(_agent:string,request:RegistryChange)=>{const record:RegistryChangeRecord={request,status:'pending',createdAt:Date.now()};changes.push(record);return record;}),
   cancellations:vi.fn(async()=>[]),cancel:vi.fn(async()=>true),
  };
- const controller=createController(config,store as unknown as TaskStore);cleanup.push(()=>controller.app.close());
+ const controller=createController(config,store as unknown as TaskStore,undefined,groupStore);cleanup.push(()=>controller.app.close());
  controller.registry.observe('rdp-01',{hostname:'Fixture',platform:'win32',release:'test',uptimeSeconds:1,totalMemoryBytes:100,freeMemoryBytes:50});controller.registry.setCapabilities('rdp-01',['script.control','registry.write']);
  const headers={host:new URL(config.DASHBOARD_ORIGIN??origin).host,origin:config.DASHBOARD_ORIGIN??origin};
  async function login(){const response=await controller.app.inject({method:'POST',url:'/dashboard/api/login',headers,payload:{password}});expect(response.statusCode).toBe(200);return String(response.headers['set-cookie']).split(';')[0]!;}
@@ -36,6 +37,22 @@ describe('private dashboard API',()=>{
   expect(auth.create).toHaveBeenCalledWith('rdp-01',expect.objectContaining({actorId:'123',action:'switch'}));
   const read=await f.app.inject({url,headers:{cookie}});expect(read.headers['cache-control']).toContain('no-store');
   await f.app.inject({method:'POST',url:url+'/'+payload.id+'/cancel',headers,payload:{}});expect(auth.cancel).toHaveBeenCalledWith('rdp-01','123',payload.id);
+ });
+ it('protects shared login endpoints, limits Agent targets and blocks independent switches during a group',async()=>{
+  const records=new Map<string,AuthGroup>();const groupStore:AuthGroupStore={list:async actor=>[...records.values()].filter(g=>g.actorId===actor),create:async g=>{records.set(g.id,g);return g;},save:async g=>{records.set(g.id,g);}};
+  const auth={state:vi.fn(async()=>({})),operations:vi.fn(async()=>[]),create:vi.fn(async(_agent:string,command:unknown)=>({command,status:'pending'})),claim:vi.fn(async()=>undefined),cancel:vi.fn(async()=>true)} as unknown as NonNullable<TaskStore['auth']>;
+  const f=await fixture({CODEX_AUTH_ENABLED:'true',AGENT_CREDENTIALS:JSON.stringify({'vps-01':'b'.repeat(64)})},auth,groupStore);f.registry.setCapabilities('rdp-01',['codex.auth','codex.auth.transfer']);f.registry.observe('vps-01',{hostname:'vps',platform:'linux',release:'test',uptimeSeconds:1,totalMemoryBytes:100,freeMemoryBytes:50});f.registry.setCapabilities('vps-01',['codex.auth','codex.auth.transfer']);
+  const url='/dashboard/api/codex/groups',payload={id:randomUUID(),sourceAgentId:'vps-01',targetAgentIds:['rdp-01'],confirmed:true};
+  expect((await f.app.inject('/dashboard/api/codex/accounts')).statusCode).toBe(401);expect((await f.app.inject({method:'POST',url,headers:f.headers,payload})).statusCode).toBe(401);
+  const cookie=await f.login(),headers={...f.headers,cookie};
+  expect((await f.app.inject({method:'POST',url,headers:{...headers,origin:'https://other.test'},payload})).statusCode).toBe(403);
+  expect((await f.app.inject({method:'POST',url,headers,payload:{...payload,actorId:'999'}})).json().error).toBe('INVALID_INPUT');
+  expect((await f.app.inject({method:'POST',url,headers,payload:{...payload,targetAgentIds:['unknown']}})).json().error).toBe('CODEX_AUTH_UNAVAILABLE');
+  expect((await f.app.inject({method:'POST',url,headers,payload:{...payload,confirmed:false}})).json().error).toBe('CONFIRMATION_REQUIRED');
+  const response=await f.app.inject({method:'POST',url,headers,payload});expect(response.statusCode).toBe(200);expect(response.json().actorId).toBe('123');
+  const view=await f.app.inject({url:'/dashboard/api/codex/accounts',headers:{cookie}});expect(view.json().agents.map((a:any)=>a.agentId)).toEqual(['rdp-01','vps-01']);expect(view.headers['cache-control']).toContain('no-store');
+  const single=await f.app.inject({method:'POST',url:'/dashboard/api/codex/auth',headers,payload:{id:randomUUID(),action:'switch',agentId:'vps-01',confirmed:true}});expect(single.json().error).toBe('CODEX_BUSY');
+  expect((await f.app.inject({method:'POST',url:url+'/'+payload.id+'/cancel',headers,payload:{}})).json().requested).toBe(true);
  });
  it('serves the UI and assets with a strict CSP and no embedded credentials',async()=>{
   const f=await fixture();const response=await f.app.inject('/dashboard');expect(response.statusCode).toBe(200);expect(response.body).toContain('Selamat datang kembali');expect(response.body).not.toContain(password);expect(response.headers['content-security-policy']).toContain("script-src 'self'");

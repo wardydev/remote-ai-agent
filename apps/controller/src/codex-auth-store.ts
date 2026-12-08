@@ -13,7 +13,7 @@ export interface AuthStore{
  cancel(agentId:string,actorId:string,id:string):Promise<boolean>;
 }
 const decode=(value:unknown)=>typeof value==='string'?JSON.parse(value):value;
-function operation(row:RowDataPacket):AuthOperationRecord{return {command:codexAuthCommandSchema.parse({id:row.id,actorId:row.actor_id,action:row.action,expiresAt:new Date(Number(row.expires_at)).toISOString()}),status:row.status,sequence:Number(row.sequence),code:row.code??undefined,result:row.result_json?codexAuthProgressSchema.parse(decode(row.result_json)):undefined,cancelRequested:!!row.cancel_requested,createdAt:Number(row.created_at)};}
+function operation(row:RowDataPacket):AuthOperationRecord{return {command:codexAuthCommandSchema.parse({id:row.id,actorId:row.actor_id,action:row.action,...(row.transfer_json?{transfer:decode(row.transfer_json)}:{}),expiresAt:new Date(Number(row.expires_at)).toISOString()}),status:row.status,sequence:Number(row.sequence),code:row.code??undefined,result:row.result_json?codexAuthProgressSchema.parse(decode(row.result_json)):undefined,cancelRequested:!!row.cancel_requested,createdAt:Number(row.created_at)};}
 export class MySqlCodexAuthStore implements AuthStore{
  constructor(private readonly pool:Pool){}
  private async tx<T>(fn:(connection:PoolConnection)=>Promise<T>):Promise<T>{const c=await this.pool.getConnection();try{await c.beginTransaction();const value=await fn(c);await c.commit();return value;}catch(error){await c.rollback();throw error;}finally{c.release();}}
@@ -26,12 +26,12 @@ export class MySqlCodexAuthStore implements AuthStore{
   return this.tx(async c=>{
    const [agents]=await c.execute<RowDataPacket[]>('SELECT id FROM raa_agents WHERE id=? FOR UPDATE',[agentId]);if(!agents.length)throw new Error('AGENT_OFFLINE');
    const [existing]=await c.execute<RowDataPacket[]>('SELECT * FROM raa_codex_auth_operations WHERE id=?',[command.id]);
-   if(existing[0]){if(existing[0].agent_id!==agentId||existing[0].actor_id!==command.actorId||existing[0].action!==command.action)throw new Error('REQUEST_CONFLICT');return operation(existing[0]);}
+   if(existing[0]){if(existing[0].agent_id!==agentId||existing[0].actor_id!==command.actorId||existing[0].action!==command.action||JSON.stringify(operation(existing[0]).command.transfer)!==JSON.stringify(command.transfer))throw new Error('REQUEST_CONFLICT');return operation(existing[0]);}
    await c.execute("INSERT IGNORE INTO raa_codex_auth_state(agent_id,updated_at) VALUES(?,?)",[agentId,Date.now()]);
    const [states]=await c.execute<RowDataPacket[]>('SELECT active_operation_id FROM raa_codex_auth_state WHERE agent_id=? FOR UPDATE',[agentId]);
    const [tasks]=await c.execute<RowDataPacket[]>("SELECT id FROM raa_tasks WHERE agent_id=? AND action IN ('analyze','plan','code','script-plan','verify') AND status IN ('queued','dispatched','accepted','running','unknown') LIMIT 1",[agentId]);
    if(states[0]?.active_operation_id||tasks.length)throw new Error('CODEX_BUSY');
-   const now=Date.now();await c.execute("INSERT INTO raa_codex_auth_operations(id,agent_id,actor_id,action,status,expires_at,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?,?)",[command.id,agentId,command.actorId,command.action,Date.parse(command.expiresAt),now,now]);
+   const now=Date.now();await c.execute("INSERT INTO raa_codex_auth_operations(id,agent_id,actor_id,action,status,expires_at,created_at,updated_at,transfer_json) VALUES(?,?,?,?,'pending',?,?,?,?)",[command.id,agentId,command.actorId,command.action,Date.parse(command.expiresAt),now,now,command.transfer?JSON.stringify(command.transfer):null]);
    await c.execute('UPDATE raa_codex_auth_state SET active_operation_id=?,updated_at=? WHERE agent_id=?',[command.id,now,agentId]);
    await this.audit(c,command.actorId,command.id,command.action,'pending');return {command,status:'pending',sequence:0,cancelRequested:false,createdAt:now};
   });
@@ -52,7 +52,7 @@ export class MySqlCodexAuthStore implements AuthStore{
  async progress(agentId:string,input:CodexAuthProgress):Promise<boolean>{const event=codexAuthProgressSchema.parse(input);return this.tx(async c=>{
   await c.execute('SELECT id FROM raa_agents WHERE id=? FOR UPDATE',[agentId]);
   const [rows]=await c.execute<RowDataPacket[]>('SELECT * FROM raa_codex_auth_operations WHERE id=? AND agent_id=? AND actor_id=? FOR UPDATE',[event.command.id,agentId,event.command.actorId]);if(!rows[0])return false;
-  const previous=operation(rows[0]);if(previous.command.action!==event.command.action||previous.command.expiresAt!==event.command.expiresAt)return false;
+  const previous=operation(rows[0]);if(previous.command.action!==event.command.action||previous.command.expiresAt!==event.command.expiresAt||JSON.stringify(previous.command.transfer)!==JSON.stringify(event.command.transfer))return false;
   if(event.sequence<=previous.sequence||authTerminal(previous.status))return true;
   const [states]=await c.execute<RowDataPacket[]>('SELECT active_operation_id FROM raa_codex_auth_state WHERE agent_id=? FOR UPDATE',[agentId]);
   await c.execute('UPDATE raa_codex_auth_operations SET status=?,sequence=?,code=?,result_json=?,before_fingerprint=COALESCE(before_fingerprint,?),after_fingerprint=?,updated_at=?,finished_at=? WHERE id=?',[

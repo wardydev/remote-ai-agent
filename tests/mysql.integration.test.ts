@@ -1,3 +1,5 @@
+import {MySqlAuthGroupStore,type AuthGroup} from '../apps/controller/src/codex-auth-groups.js';
+import {transferKeys} from '../apps/agent/src/codex-auth-transfer.js';
 import {WorkspaceService} from '../apps/controller/src/workspace-service.js';
 import { MySqlMiniStore } from '../apps/controller/src/mini-store.js';
 import { randomUUID } from 'node:crypto';
@@ -13,6 +15,7 @@ import { validApproval,registryChangeSchema, type TaskPayload } from '../package
 describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence', () => {
   const agentId = 'test-' + randomUUID();
   const actor = '123456789';
+  const groupIds:string[]=[];
   let pool: ReturnType<typeof createDatabase>;
   let store: MySqlTaskStore;
   const payload: TaskPayload = { action: 'start',projectId: 'poc',scriptId: 'dummy',configRevision: 'a'.repeat(64),lines: 50 };
@@ -26,6 +29,7 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
   afterAll(async () => {
     if (!pool) return;
     try {
+      for(const id of groupIds)await pool.execute('DELETE FROM raa_codex_auth_groups WHERE id=?',[id]);
       await pool.execute('DELETE p FROM raa_mini_packets p JOIN raa_mini_sessions s ON s.id=p.session_id WHERE s.agent_id=?',[agentId]);
       await pool.execute('DELETE c FROM raa_mini_commands c JOIN raa_mini_sessions s ON s.id=c.session_id WHERE s.agent_id=?',[agentId]);
       await pool.execute('DELETE FROM raa_mini_sessions WHERE agent_id=?',[agentId]);
@@ -180,6 +184,20 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
     const view=await new MySqlTaskStore(pool).memory!.read(actor,agentId,'poc');expect(view.state.active).toBe('pngtree');expect(view.state.topics[0]?.ids).toEqual(['1943']);expect(view.state.topics[0]?.browser).toBe('test-browser');expect((await store.get(pending.id,actor))?.status).toBe('cancelled');
     expect((await store.memory!.read(actor,agentId,'other')).recent).toEqual([]);
     await store.memory!.append(actor,agentId,'poc','memory-correct','user','ganti ID jadi 999','dummy');expect((await store.memory!.read(actor,agentId,'poc')).state.topics[0]?.ids).toEqual(['1943']);
+  });
+  it('persists group metadata and transfer context through MySQL JSON normalization and restart',async()=>{
+    const groupStore=new MySqlAuthGroupStore(pool),group:AuthGroup={id:randomUUID(),actorId:actor,sourceAgentId:agentId,mode:'switch',expiresAt:new Date(Date.now()+600000).toISOString(),createdAt:Date.now(),status:'preparing',sourceOperationId:randomUUID(),sourceStarted:false,cancelRequested:false,targets:[{agentId:'fixture-recipient',operationId:randomUUID(),status:'pending'}]};groupIds.push(group.id);
+    expect(await groupStore.create(group)).toEqual(group);expect(await groupStore.create({...group,sourceOperationId:randomUUID()})).toEqual(group);
+    await expect(groupStore.create({...group,id:randomUUID()})).rejects.toThrow('CODEX_BUSY');
+    await expect(groupStore.create({...group,sourceAgentId:'different'})).rejects.toThrow('REQUEST_CONFLICT');
+    group.cancelRequested=true;group.status='cancelled';await groupStore.save(group);expect((await new MySqlAuthGroupStore(pool).list(actor)).find(g=>g.id===group.id)).toEqual(group);expect(await groupStore.list('other')).toEqual([]);
+    const command={id:randomUUID(),actorId:actor,action:'receive' as const,expiresAt:group.expiresAt,transfer:{groupId:group.id,sourceAgentId:agentId}};
+    await store.auth.create(agentId,command);expect((await new MySqlTaskStore(pool).auth.get(agentId,actor,command.id))?.command).toEqual(command);expect((await store.auth.create(agentId,command)).command).toEqual(command);
+    const state={generation:randomUUID(),status:'signed_out' as const,readiness:'unchecked' as const,checkedAt:new Date().toISOString()};
+    expect(await store.auth.progress(agentId,{command:{...command,transfer:{...command.transfer,sourceAgentId:'wrong'}},status:'succeeded',code:'OK',sequence:1,state,observedAt:new Date().toISOString()})).toBe(false);
+    expect(await store.auth.progress(agentId,{command,status:'cancelled',code:'CANCELLED',sequence:2,state,observedAt:new Date().toISOString()})).toBe(true);
+    const source={...command,id:randomUUID(),action:'switch' as const,transfer:{...command.transfer,targets:[{agentId:'fixture-recipient',operationId:group.targets[0]!.operationId,publicKey:transferKeys().publicKey}]}};
+    await store.auth.create(agentId,source);expect(await store.auth.claim(agentId,actor)).toEqual(source);expect(await store.auth.progress(agentId,{command:source,status:'cancelled',code:'CANCELLED',sequence:2,state,observedAt:new Date().toISOString()})).toBe(true);
   });
   it('reserves account operations, persists ordered results, and never replays a dispatched login',async()=>{
     const auth=store.auth;const command={id:randomUUID(),actorId:actor,action:'connect' as const,expiresAt:new Date(Date.now()+600000).toISOString()};

@@ -2,6 +2,8 @@
 
 Modul **Akun Codex** mengelola login ChatGPT pada Windows RDP yang menjalankan Agent. Anda membuka tautan resmi di browser Mac atau perangkat lain, memasukkan kode sekali pakai, dan menyelesaikan otorisasi manual. Credential disimpan oleh Codex pada RDP, mengikuti akun Windows, `CODEX_HOME`, dan `cli_auth_credentials_store` yang sama dengan Agent. Aplikasi tidak menerima pasangan email/password.
 
+Untuk **satu login yang diterapkan ke Windows dan VPS**, ikuti [panduan akun bersama](codex-shared-account.txt): migration 11, pembaruan semua Agent, serta store `file` wajib. Panduan di bawah menjelaskan operasi akun individual; store `auto`/`keyring` tetap didukung untuk operasi individual. Validasi refresh token bersama pada dua mesin masih menjadi langkah penerimaan setelah deployment.
+
 ## Aktivasi pertama
 
 1. Pada komputer Controller, perbarui source lalu jalankan:

@@ -16,6 +16,7 @@ import { TaskService } from './tasks.js';
 import type { TaskStore } from './task-store.js';
 import { RegistryManagement,TelemetryCache } from './registry-management.js';
 import { installDashboard } from './dashboard.js';
+import {CodexAuthGroups,MySqlAuthGroupStore,type AuthGroupStore} from './codex-auth-groups.js';
 import { CodexAuthService } from './codex-auth-service.js';
 
 export function validAgentCredentials(expectedId: string, expectedToken: string, id: string | undefined, authorization: string | undefined): boolean {
@@ -24,7 +25,7 @@ export function validAgentCredentials(expectedId: string, expectedToken: string,
   return timingSafeEqual(hash(authorization.slice(7)), hash(expectedToken));
 }
 
-export function createController(config: ControllerConfig, taskStore?: TaskStore, miniStore?: MiniStore) {
+export function createController(config: ControllerConfig, taskStore?: TaskStore, miniStore?: MiniStore, authGroupStore?:AuthGroupStore) {
   const app = Fastify({ logger: {
     level: config.LOG_LEVEL,
     redact: ['req.headers.authorization', 'req.headers.cookie','req.body.cookie','req.body.operation.cookie','req.body.operation.content', 'token', 'password'],
@@ -50,8 +51,10 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   const codexAuth=config.CODEX_AUTH_ENABLED==='true'&&taskStore?.auth?new CodexAuthService(taskStore.auth,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID!,send,usage):undefined;
   const authServices=new Map<string,CodexAuthService>(codexAuth?[[config.AGENT_ID,codexAuth]]:[]);
   if(codexAuth&&taskStore?.auth)for(const id of Object.keys(agentCredentials))if(id!==config.AGENT_ID)authServices.set(id,new CodexAuthService(taskStore.auth,registry,id,config.TELEGRAM_OWNER_ID!,send,usage));
-  if(tasks&&codexAuth)tasks.authGuard=async()=>{const state=await codexAuth.store.state(config.AGENT_ID);return !state.activeOperationId&&state.state?.status==='signed_in';};
-  if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage,codexAuth,credentials });
+  const groupStore=authGroupStore??(taskStore instanceof MySqlTaskStore?new MySqlAuthGroupStore(taskStore.pool):undefined);
+  const authGroups=codexAuth&&groupStore?new CodexAuthGroups(groupStore,authServices,registry,config.TELEGRAM_OWNER_ID!,send):undefined;
+  for(const [agentId,service] of authServices){service.groupGuard=async()=>!!authGroups&&await authGroups.busy();const taskService=taskServices.get(agentId);if(taskService)taskService.authGuard=async()=>{const state=await service.store.state(agentId);return !state.activeOperationId&&state.state?.status==='signed_in'&&!await service.groupGuard!();};}
+  if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage,codexAuth,authGroups,authServices,credentials });
   const miniData=miniStore??(config.MINI_APP_ENABLED==='true'&&taskStore instanceof MySqlTaskStore?new MySqlMiniStore(taskStore.pool,config.TELEGRAM_OWNER_ID!,config.AGENT_ID,config.MINI_APP_DATA_KEY!):undefined);
   if(config.MINI_APP_ENABLED==='true'&&(!miniData||!taskStore))throw new Error('Mini App persistence required');
   const workspaces=new WorkspaceService(config.TELEGRAM_OWNER_ID??'',id=>registry.list().some(a=>a.id===id&&a.online&&a.capabilities?.includes('workspace.manage')),send,taskStore instanceof MySqlTaskStore?taskStore.pool:undefined);
@@ -60,7 +63,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   taskTimer.unref();
   const registryTimer = setInterval(() => { void registryManagement?.tick().catch(() => app.log.error('Registry queue operation failed')); },2000);
   registryTimer.unref();
-  const authTimer=setInterval(()=>{void Promise.all([...authServices.values()].map(service=>service.tick())).catch(()=>app.log.error('Codex auth persistence unavailable'));},1000);authTimer.unref();
+  const authTimer=setInterval(()=>{void Promise.all([...authServices.values()].map(service=>service.tick())).then(()=>authGroups?.tick()).catch(()=>app.log.error('Codex auth persistence unavailable'));},1000);authTimer.unref();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES, perMessageDeflate: false });
 
   // Deliberately contains no registry, credentials, or machine metrics.
@@ -105,6 +108,12 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         }
         if(event.type==='workspace.progress'){if(registered&&sockets.get(agentId)===ws)void workspaces.progress(agentId,event.payload.id,event.payload.stage).catch(()=>app.log.warn('Workspace progress persistence unavailable'));return;}
         if(event.type==='workspace.result'){if(registered&&sockets.get(agentId)===ws)void workspaces.result(agentId,event.payload).catch(()=>app.log.error('Workspace result persistence unavailable'));return;}
+        if(event.type==='codex.auth.transfer.offer'||event.type==='codex.auth.transfer.bundle'){
+          if(registered&&sockets.get(agentId)===ws&&registry.list().some(a=>a.id===agentId&&a.capabilities?.includes('codex.auth.transfer'))){
+           if(pendingEvents>=100){ws.close(1013,'Persistence backpressure');return;}pendingEvents++;
+           durableEvents=durableEvents.then(async()=>{if(sockets.get(agentId)!==ws)return;if(event.type==='codex.auth.transfer.offer')await authGroups?.offer(agentId,event.payload);else await authGroups?.bundle(agentId,event.payload);}).catch(()=>app.log.error('Codex credential transfer unavailable; payload omitted')).finally(()=>{pendingEvents--;});
+          }return;
+        }
         if(event.type==='inspection.result'){if(agentId===config.AGENT_ID&&registered&&sockets.get(agentId)===ws)inspection?.result(event.payload);return;}
         if (event.type === 'agent.register') {
           if (registered) { ws.close(1008, 'Already registered'); return; }
@@ -193,11 +202,11 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
     workspaces.close();usage.close();credentials?.close();inspection?.close();
     clearInterval(taskTimer);
     clearInterval(registryTimer);
-    clearInterval(authTimer);await Promise.all([...authServices.values()].map(service=>service.close()));
+    clearInterval(authTimer);await authGroups?.close();await Promise.all([...authServices.values()].map(service=>service.close()));
     await registryManagement?.close();
     await Promise.all([...taskServices.values()].map(service=>service.close()));
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
   });
-  return { app, registry, usage, tasks,registryManagement,telemetry,codexAuth,inspection,credentials };
+  return { app, registry, usage, tasks,registryManagement,telemetry,codexAuth,authGroups,inspection,credentials };
 }

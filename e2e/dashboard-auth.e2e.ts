@@ -1,0 +1,30 @@
+import {readFileSync} from 'node:fs';
+import {test,expect} from '@playwright/test';
+
+test('one dashboard authorization displays both Agents, applies one group and retries only failed recipients',async({page},testInfo)=>{
+ const now=new Date().toISOString(),expiresAt=new Date(Date.now()+600000).toISOString();
+ const auth={enabled:true,available:true,agentOnline:true,agentSupported:true,busy:false,stale:false,operations:[],state:{status:'signed_in',readiness:'unchecked',accountMasked:'d***@e***.com',plan:'plus',checkedAt:now}};
+ const accounts:any={enabled:true,agents:['rdp-01','vps-01'].map(agentId=>({...auth,agentId,transferSupported:true})),groups:[]};
+ const snapshot={agentId:'rdp-01',agents:[],registry:{configRevision:'a'.repeat(64),projects:[]},telemetry:[],tasks:[],changes:[],codexAuth:auth,serverTime:now};
+ const requests:any[]=[];
+ await page.route('**/dashboard**',async route=>{
+  const url=new URL(route.request().url()),pathname=url.pathname;
+  if(pathname==='/dashboard'||pathname==='/dashboard/')return route.fulfill({contentType:'text/html',body:readFileSync(new URL('../apps/controller/ui/index.html',import.meta.url),'utf8')});
+  if(pathname==='/dashboard/app.js'||pathname==='/dashboard/app.css')return route.fulfill({contentType:pathname.endsWith('.js')?'text/javascript':'text/css',body:readFileSync(new URL('../apps/controller/ui/'+pathname.split('/').at(-1),import.meta.url),'utf8')});
+  if(pathname.endsWith('/session'))return route.fulfill({json:{authenticated:true}});
+  if(pathname.endsWith('/state'))return route.fulfill({json:snapshot});
+  if(pathname.endsWith('/codex/auth'))return route.fulfill({json:auth});
+  if(pathname.endsWith('/codex/accounts'))return route.fulfill({json:accounts});
+  if(pathname.endsWith('/codex/groups')){const body=route.request().postDataJSON();requests.push(body);const group={...body,status:'waiting_user',sourceStarted:true,sourceOperationId:'source-op',sourceStatus:'waiting_user',createdAt:Date.now(),cancelRequested:false,targets:body.targetAgentIds.map((agentId:string)=>({agentId,status:'preparing'}))};accounts.groups.unshift(group);Object.assign(accounts.agents[1],{challenge:{operationId:'source-op',expiresAt,userCode:'123456',verificationUrl:'https://auth.openai.com/codex/device'}});return route.fulfill({json:group});}
+  return route.fulfill({status:404,json:{error:'NOT_FOUND'}});
+ });
+ await page.goto('/dashboard#codex');await expect(page.getByRole('heading',{name:'Satu login untuk semua Agent'})).toBeVisible();
+ await page.getByRole('button',{name:'Ganti akun semua Agent',exact:true}).click();expect(requests).toHaveLength(0);await expect(page.locator('#panel')).toContainText('vps-01 → rdp-01');
+ await page.getByRole('button',{name:'Ya, terapkan',exact:true}).click();await expect(page.getByLabel('Kode otorisasi akun bersama')).toHaveText('123456');expect(requests).toHaveLength(1);expect(requests[0]).toMatchObject({sourceAgentId:'vps-01',targetAgentIds:['rdp-01'],mode:'switch',confirmed:true});
+ await expect(page.getByRole('link',{name:'Buka halaman otorisasi',exact:true})).toHaveAttribute('href','https://auth.openai.com/codex/device');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+ await page.screenshot({path:testInfo.outputPath('shared-auth.png'),fullPage:true});
+ Object.assign(accounts.groups[0],{status:'partial',sourceStatus:'succeeded',targets:[{agentId:'rdp-01',status:'failed',code:'TRANSFER_FAILED'}]});delete accounts.agents[1].challenge;
+ await page.reload();await expect(page.getByText('Berhasil sebagian',{exact:true})).toBeVisible();await expect(page.getByLabel('Kode otorisasi akun bersama')).toHaveCount(0);
+ await page.getByRole('button',{name:'Terapkan akun sumber ke Agent yang gagal',exact:true}).click();await page.getByRole('button',{name:'Ya, terapkan',exact:true}).click();await expect.poll(()=>requests.length).toBe(2);expect(requests[1]).toMatchObject({sourceAgentId:'vps-01',targetAgentIds:['rdp-01'],mode:'share'});
+});
