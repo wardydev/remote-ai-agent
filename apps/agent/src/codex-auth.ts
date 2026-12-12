@@ -50,7 +50,8 @@ export class CodexAuthCoordinator {
   const previous=this.ledger.authOperation(command.id);if(previous)return;
   if(this.stopping)return;
   if(Date.parse(command.expiresAt)<=Date.now()||Date.parse(command.expiresAt)>Date.now()+610000){this.emit(command,'expired','LOGIN_EXPIRED');return;}
-  if(this.busy()||this.ledger.hasAnalysis()){this.emit(command,'failed','BUSY');return;}
+  if(this.busy()){this.emit(command,'failed','BUSY');return;}
+  if(this.ledger.hasAnalysis()){this.emit(command,'failed','AUTH_TASK_ACTIVE');return;}
   if((command.transfer&&(!this.options.agentId||!['switch','share','receive'].includes(command.action)||command.action==='receive'&&command.transfer.targets?.length||command.action!=='receive'&&command.transfer.sourceAgentId!==this.options.agentId))||(['share','receive'].includes(command.action)&&!command.transfer)){this.emit(command,'failed','UNSUPPORTED');return;}
   this.active={command,abort:new AbortController()};this.emit(command,'preparing','OK');
   this.work=this.run(command).catch(()=>{/* local journal/lease failure: no raw provider diagnostics */}).finally(()=>{this.active=undefined;this.work=undefined;this.offer=undefined;this.receiver=undefined;this.lastAccount=undefined;});
@@ -134,7 +135,7 @@ export class CodexAuthCoordinator {
      // Cancellation cleans up a login that may have completed concurrently.
      await this.session.request('account/logout');await this.read(this.session);
     }catch{this.stateUpdate({...this.current,generation:randomUUID(),status:'unknown',readiness:'unavailable',error:code});}
-   }else if(!['BUSY','CANCELLED'].includes(code)){this.stateUpdate({...this.current,generation:randomUUID(),status:'unknown',readiness:'unavailable',error:code});}
+   }else if(!['BUSY','CANCELLED','AUTH_SESSION_ACTIVE','AUTH_APPROVAL_PENDING','AUTH_TERMINAL_OPEN','AUTH_SESSION_UNCERTAIN','AUTH_TASK_ACTIVE'].includes(code)){this.stateUpdate({...this.current,generation:randomUUID(),status:'unknown',readiness:'unavailable',error:code});}
   }finally{
    if(this.active)this.active.challenge=undefined;
    if(this.session){try{await this.session.close();this.identity(command,null);}catch{status='unknown';code='PROCESS_UNKNOWN';this.stateUpdate({...this.current,status:'unknown',readiness:'unavailable',error:code});}this.session=undefined;}

@@ -1,3 +1,6 @@
+import {CodexAuthCoordinator} from '../apps/agent/src/codex-auth.js';
+import {ExecutionLedger} from '../apps/agent/src/ledger.js';
+import type {AuthSession} from '../apps/agent/src/codex-auth-rpc.js';
 import { describe,it,expect,vi,afterEach } from 'vitest';
 import { createHash,createHmac,randomUUID } from 'node:crypto';
 import { mkdtemp,writeFile,rm,realpath,symlink } from 'node:fs/promises';
@@ -28,7 +31,7 @@ function signed(user=owner,date=Math.floor(Date.now()/1000)) {
 async function directory(){const dir=await realpath(await mkdtemp(path.join(os.tmpdir(),'mini-test-')));cleanup.push(()=>rm(dir,{recursive:true,force:true}));return dir;}
 const base=()=>({id:randomUUID(),sessionId:randomUUID(),projectId:'demo',actorId:owner,expiresAt:Date.now()+120000});
 function events(packets:MiniPacket[]){const groups=new Map<string,MiniPacket[]>();for(const packet of packets)groups.set(packet.eventId,[...(groups.get(packet.eventId)??[]),packet]);return [...groups.values()].map(parts=>JSON.parse(Buffer.concat(parts.sort((a,b)=>a.part-b.part).map(p=>Buffer.from(p.body,'base64'))).toString()));}
-async function runtimeFixture(){
+async function runtimeFixture(authReady=()=>true){
   const dir=await directory(),records=new Map<string,any>();
   const ledger={workflow:(id:string,value?:unknown)=>{if(value!==undefined)records.set(id,structuredClone(value));return structuredClone(records.get(id));}};
   const registry={project:(id:string)=>id==='demo'?{path:dir}:undefined}as unknown as ScriptRegistry;
@@ -36,11 +39,11 @@ async function runtimeFixture(){
   const call=vi.fn(async(method:string)=>method==='turn/start'?{turn:{id:'turn-1'}}:{thread:{id:'thread-1'}}),answer=vi.fn(),close=vi.fn(async()=>{});
   const rpc:NativeRpc={start:vi.fn(async()=>{}),call,answer,close};
   const factory=vi.fn((_cwd:string,fn:typeof notify)=>{notify=fn;return rpc;});
-  const runtime=new MiniRuntime(registry,ledger,dir,undefined,true,()=>true,factory);
+  const runtime=new MiniRuntime(registry,ledger,dir,undefined,true,authReady,factory);
   cleanup.push(()=>runtime.close());
   const open:MiniCommand={...base(),action:'open'};await runtime.execute(open);
   const command=(action:MiniCommand['action'],fields:object={})=>({...base(),sessionId:open.sessionId,action,...fields}as MiniCommand);
-  return{runtime,command,call,answer,records,ledger,registry,dir,factory,notify:(method:string,params:any,id?:string|number)=>notify(method,params,id),open};
+  return{runtime,command,call,answer,close,records,ledger,registry,dir,factory,notify:(method:string,params:any,id?:string|number)=>notify(method,params,id),open};
 }
 describe('Mini App authentication and storage',()=>{
   it('validates Telegram signature, owner, expiry, future timestamps and duplicate fields',()=>{
@@ -64,6 +67,48 @@ describe('Mini App authentication and storage',()=>{
   });
 });
 describe('Mini App native session boundaries',()=>{
+  it('parks idle chat for auth and resumes the same thread in a new native process',async()=>{
+    let ready=true;const f=await runtimeFixture(()=>ready);const before=structuredClone(f.records.get('mini:'+f.open.sessionId));
+    ready=false;await f.runtime.parkForAuth();expect(f.close).toHaveBeenCalledTimes(1);expect(f.runtime.busy()).toBe(false);
+    const parked=f.records.get('mini:'+f.open.sessionId);expect(parked.threadId).toBe('thread-1');expect(parked.commands).toEqual(before.commands);expect(parked.status).toBe('parked');expect(parked.process).toBeUndefined();
+    expect(events(f.runtime.packets()).some(e=>e.kind==='state'&&e.data.reason==='ACCOUNT_CHANGE_THREAD_PRESERVED')).toBe(true);
+    await f.runtime.execute(f.command('open'));expect(f.factory).toHaveBeenCalledTimes(1);expect(events(f.runtime.packets()).some(e=>e.data.code==='CODEX_AUTH_BUSY_OR_UNVERIFIED')).toBe(true);
+    ready=true;await f.runtime.execute(f.command('turn',{text:'Lanjutkan dengan akun baru',mode:'discuss'}));expect(f.factory).toHaveBeenCalledTimes(2);expect(f.call).toHaveBeenCalledWith('thread/resume',expect.objectContaining({threadId:'thread-1'}));expect(f.call).toHaveBeenCalledWith('turn/start',expect.objectContaining({threadId:'thread-1'}));
+  });
+  it.each(['vps-01','rdp-01'])('switches free to plus on %s and continues the saved thread with a fresh process',async agentId=>{
+    let auth:CodexAuthCoordinator|undefined;const f=await runtimeFixture(()=>!auth?.blocksAnalysis());const authLedger=new ExecutionLedger(':memory:');let identity:string|null='old-free';const accountCalls:string[]=[];
+    const session=():AuthSession=>({credentialStore:'file',async start(onIdentity){onIdentity({pid:12345,parentPid:1,createdAt:'fixture',executable:'/fixture/codex'});},async close(){},async request(method){accountCalls.push(method);if(method==='account/read')return {account:identity?{type:'chatgpt',email:identity+'@example.test',planType:identity==='old-free'?'free':'plus'}:null,userId:identity};if(method==='account/logout'){identity=null;return {};}if(method==='account/login/start')return {type:'chatgptDeviceCode',loginId:'new-login',verificationUrl:'https://auth.openai.com/codex/device',userCode:'123456'};if(method==='account/rateLimits/read')return {rateLimits:{primary:{usedPercent:0}}};return {};},async waitLogin(){identity='new-plus';}});
+    auth=new CodexAuthCoordinator(authLedger,'test-agent-secret',{agentId,session,quiesceUsage:async()=>{await f.runtime.parkForAuth();return true;}});
+    try{
+      const command={id:randomUUID(),actorId:owner,action:'switch' as const,expiresAt:new Date(Date.now()+600000).toISOString()};auth.execute(command);
+      await vi.waitFor(()=>expect(authLedger.authOperation(command.id)?.progress.status).toBe('succeeded'));await vi.waitFor(()=>expect(auth!.busy()).toBe(false));
+      expect(auth.state().plan).toBe('plus');expect(auth.state().accountMasked).toBe('n***@e***.test');expect(f.close).toHaveBeenCalledTimes(1);expect(f.records.get('mini:'+f.open.sessionId).threadId).toBe('thread-1');
+      await f.runtime.execute(f.command('turn',{text:'Lanjut dari percakapan sebelumnya',mode:'discuss'}));expect(f.factory).toHaveBeenCalledTimes(2);expect(f.call).toHaveBeenCalledWith('thread/resume',expect.objectContaining({threadId:'thread-1'}));expect(f.call).toHaveBeenCalledWith('turn/start',expect.objectContaining({threadId:'thread-1'}));expect(accountCalls.filter(method=>method==='account/login/start')).toHaveLength(1);
+    }finally{await auth.stop();authLedger.close();}
+  });
+  it('does not close active turns or terminals, and explains each blocker',async()=>{
+    const f=await runtimeFixture();await f.runtime.execute(f.command('turn',{text:'Sedang bekerja',mode:'discuss'}));
+    await expect(f.runtime.parkForAuth()).rejects.toThrow('AUTH_SESSION_ACTIVE');expect(f.close).not.toHaveBeenCalled();
+    f.notify('turn/completed',{turn:{id:'turn-1',status:'completed'}});await f.runtime.execute(f.command('terminal.open'));
+    await expect(f.runtime.parkForAuth()).rejects.toThrow('AUTH_TERMINAL_OPEN');expect(f.close).not.toHaveBeenCalled();
+    await f.runtime.execute(f.command('terminal.close'));await f.runtime.parkForAuth();expect(f.close).toHaveBeenCalledTimes(1);expect(f.records.get('mini:'+f.open.sessionId).threadId).toBe('thread-1');
+  });
+  it('keeps pending approvals and uncertain native processes as explicit auth blockers',async()=>{
+    const f=await runtimeFixture();await f.runtime.execute(f.command('turn',{text:'Perbaiki setelah approval',mode:'code'}));f.notify('item/commandExecution/requestApproval',{command:'node --check app.js'},42);
+    await expect(f.runtime.parkForAuth()).rejects.toThrow('AUTH_APPROVAL_PENDING');expect(f.close).not.toHaveBeenCalled();expect(f.answer).not.toHaveBeenCalled();
+    const other=await runtimeFixture();other.close.mockRejectedValueOnce(new Error('cannot verify process exit'));await expect(other.runtime.parkForAuth()).rejects.toThrow('AUTH_SESSION_UNCERTAIN');expect(other.runtime.busy()).toBe(true);expect(other.records.get('mini:'+other.open.sessionId).threadId).toBe('thread-1');
+    await expect(other.runtime.parkForAuth()).rejects.toThrow('AUTH_SESSION_UNCERTAIN');
+  });
+  it('blocks new turns while idle native processes are closing and keeps the history on resume failure',async()=>{
+    const f=await runtimeFixture();let release:()=>void=()=>{};f.close.mockImplementationOnce(()=>new Promise<void>(resolve=>{release=resolve;}));const parking=f.runtime.parkForAuth();
+    await f.runtime.execute(f.command('turn',{text:'Do not start during parking',mode:'discuss'}));expect(f.call.mock.calls.filter(([method])=>method==='turn/start')).toHaveLength(0);release();await parking;
+    f.call.mockImplementation(async(method:string)=>{if(method==='thread/resume')throw new Error('ACCOUNT_THREAD_DENIED');return {thread:{id:'unexpected'}};});
+    await f.runtime.execute(f.command('open'));expect(f.records.get('mini:'+f.open.sessionId).threadId).toBe('thread-1');expect(f.call.mock.calls.filter(([method])=>method==='thread/start')).toHaveLength(1);expect(events(f.runtime.packets()).some(e=>e.data.code==='ACCOUNT_THREAD_DENIED')).toBe(true);
+  });
+  it('preflights all sessions before closing any when one session still has a terminal',async()=>{
+    const f=await runtimeFixture();const second={...base(),action:'open'}as MiniCommand;await f.runtime.execute(second);await f.runtime.execute({...f.command('terminal.open'),sessionId:second.sessionId});
+    await expect(f.runtime.parkForAuth()).rejects.toThrow('AUTH_TERMINAL_OPEN');expect(f.close).not.toHaveBeenCalled();
+  });
   it('keeps discussion available during terminal activity and allows approved coding after the terminal is ended',async()=>{
     const f=await runtimeFixture(),binding={sessionId:f.open.sessionId,connectionId:randomUUID(),projectId:'demo',actorId:owner,expiresAt:Date.now()+30000};
     await f.runtime.terminal({...binding,action:'attach'});await f.runtime.execute(f.command('turn',{text:'Jelaskan file tanpa perubahan',mode:'discuss'}));

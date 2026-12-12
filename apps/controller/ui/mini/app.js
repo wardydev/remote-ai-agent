@@ -46,7 +46,7 @@ function event(value){const d=value.data;
   if(value.kind==='command'&&d.id===openRequest){viewReady=true;resolveReady?.();return;}
   if(value.kind==='user'){message('Dad',d.text,true);return;}
   if(value.kind==='error'){if(d.commandId===openRequest)rejectReady?.(new Error(d.code));activity('Perlu diperiksa, Dad.');detail('Pemeriksaan berhenti',(labels[d.code]||d.code)+(d.diagnostic?'\n'+JSON.stringify(d.diagnostic,null,2):''));return;}
-  if(value.kind==='state'){if(d.cwd)$('terminal-cwd').textContent=d.cwd;activity(d.status==='ready'?'Siap saat Dad siap':d.status==='interrupted'?'Sesi terhenti. Tidak ada perintah yang diulang otomatis.':d.status);return;}
+  if(value.kind==='state'){if(d.cwd)$('terminal-cwd').textContent=d.cwd;activity(d.status==='parked'&&d.reason==='ACCOUNT_CHANGE_THREAD_PRESERVED'?'Sesi disimpan untuk pergantian akun. Setelah akun siap, kirim pesan untuk melanjutkan.':d.status==='ready'?'Siap saat Dad siap':d.status==='interrupted'?'Sesi terhenti. Tidak ada perintah yang diulang otomatis.':d.status);return;}
   if(value.kind==='workspace.result'){detail('Workspace · '+d.action,JSON.stringify(d.data??{code:d.code},null,2));if(d.action==='project.apply'&&d.ok)void refresh().catch(error);return;}
   if(value.kind==='native'){native(d.method,d.params);return;}
   if(value.kind==='approval'){approval(d);return;}

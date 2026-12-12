@@ -1,3 +1,4 @@
+import {AuthRpcError} from './codex-auth-rpc.js';
 import {ManagedProcesses} from './managed-process.js';
 import {startBackendBridge} from './backend-bridge.js';
 import {WorkspaceManager} from './workspace-manager.js';
@@ -26,7 +27,9 @@ export function startAgent(config: AgentConfig, options: {
   const logger = pino({ level: config.LOG_LEVEL });
   let mini: MiniRuntime | undefined;
   let activeUsage:AbortController|undefined;const usageChildren=new Set<ChildProcessWithoutNullStreams>();
-  async function quiesceUsage():Promise<boolean>{if(mini?.busy())return false;activeUsage?.abort();const deadline=Date.now()+2500;while((activeUsage||usageChildren.size)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));return !activeUsage&&!usageChildren.size;}
+  async function quiesceUsage():Promise<boolean>{
+    if(mini)try{await mini.parkForAuth();}catch(error){const code=error instanceof Error?error.message:'';throw new AuthRpcError(['AUTH_SESSION_ACTIVE','AUTH_APPROVAL_PENDING','AUTH_TERMINAL_OPEN','AUTH_SESSION_UNCERTAIN'].includes(code)?code as 'AUTH_SESSION_ACTIVE'|'AUTH_APPROVAL_PENDING'|'AUTH_TERMINAL_OPEN'|'AUTH_SESSION_UNCERTAIN':'AUTH_SESSION_UNCERTAIN');}
+    activeUsage?.abort();const deadline=Date.now()+2500;while((activeUsage||usageChildren.size)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));return !activeUsage&&!usageChildren.size;}
   const oneShotEnabled=config.ONE_SHOT_ENABLED==='true'||(config.ONE_SHOT_ENABLED==='auto'&&config.CODEX_AUTH_ENABLED==='true'&&config.SCRIPT_CONTROL_ENABLED==='true');
   const codingEnabled = config.CODING_ENABLED==='true'||(config.CODING_ENABLED==='auto'&&config.CODEX_AUTH_ENABLED==='true'&&config.SCRIPT_CONTROL_ENABLED==='true');
   const testingEnabled = config.SERVICE_TESTING_ENABLED==='true'||(config.SERVICE_TESTING_ENABLED==='auto'&&config.SCRIPT_CONTROL_ENABLED==='true');

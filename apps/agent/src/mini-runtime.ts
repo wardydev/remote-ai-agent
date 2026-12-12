@@ -21,6 +21,7 @@ export class MiniRuntime {
   private readonly live = new Map<string,Live>();
   private readonly processing = new Set<string>();
   private stopped=false;
+  private authParking=false;
   maxLiveSessions=4;
   workspaces?:WorkspaceManager;
   terminalSink?:(frame:TerminalFrame)=>void;
@@ -39,6 +40,24 @@ export class MiniRuntime {
   dropTerminalViewer(connectionId:string):void{for(const [id,viewer]of this.viewers)if(viewer.request.connectionId===connectionId)this.viewers.delete(id);}
   disconnectTerminals():void{this.viewers.clear();}
   busy():boolean { return this.live.size>0 || this.processing.size>0; }
+  /** Close only idle native processes; keep thread IDs, history and command receipts. */
+  async parkForAuth():Promise<void> {
+    if(this.authParking||this.processing.size||this.attaching.size)throw new Error('AUTH_SESSION_ACTIVE');
+    // Preflight the whole Agent before touching any session.
+    for(const live of this.live.values()){
+      if(live.uncertain)throw new Error('AUTH_SESSION_UNCERTAIN');
+      if(live.approvals.size)throw new Error('AUTH_APPROVAL_PENDING');
+      if(live.busy||live.preparing||live.executing)throw new Error('AUTH_SESSION_ACTIVE');
+      if(live.terminal)throw new Error('AUTH_TERMINAL_OPEN');
+    }
+    this.authParking=true;
+    try{for(const [id,live] of this.live){
+      const session=this.sessions.get(id)!;
+      try{await live.rpc.close();}catch{live.uncertain=true;throw new Error('AUTH_SESSION_UNCERTAIN');}
+      this.live.delete(id);this.viewers.delete(id);session.process=undefined;session.status='parked';
+      this.emit(session,'state',{status:'parked',reason:'ACCOUNT_CHANGE_THREAD_PRESERVED',threadId:session.threadId});
+    }}finally{this.authParking=false;}
+  }
   private save(session:Session):void { this.ledger.workflow(`mini:${session.id}`,session); }
   private emit(session:Session,kind:string,data:unknown):void {
     if(this.stopped)return;
@@ -63,6 +82,7 @@ export class MiniRuntime {
     if(this.stopped||request.expiresAt<Date.now()||request.expiresAt>Date.now()+60000||!session||session.actorId!==request.actorId||session.projectId!==request.projectId){send({type:'error',code:'TERMINAL_BINDING_DENIED'});return;}
     let ownsAttach=false;
     try{
+      if(this.authParking)throw new Error('CODEX_AUTH_BUSY_OR_UNVERIFIED');
       if(!this.terminalEnabled)throw new Error('TERMINAL_DISABLED');
       if(request.action==='attach'){
         if(this.processing.has(session.id)||this.attaching.has(session.id))throw new Error('SESSION_BUSY');
@@ -116,7 +136,7 @@ export class MiniRuntime {
     if(this.processing.has(session.id)&&!['approval','interrupt','terminal.input','terminal.resize'].includes(command.action)) {this.emit(session,'error',{code:'SESSION_BUSY'});return;}
     const serial=!['approval','interrupt','terminal.input','terminal.resize'].includes(command.action);
     if(serial)this.processing.add(session.id);
-    try { await this.perform(session,command);this.emit(session,'command',{id:command.id,status:'accepted',action:command.action}); }
+    try { if(this.authParking)throw new Error('CODEX_AUTH_BUSY_OR_UNVERIFIED');await this.perform(session,command);this.emit(session,'command',{id:command.id,status:'accepted',action:command.action}); }
     catch(error) {
       const code=error instanceof Error&&/^[A-Z0-9_]{1,80}$/.test(error.message)?error.message:'REMOTE_OPERATION_FAILED';
       this.emit(session,'error',{code,commandId:command.id,...(error instanceof CodexRpcError?{diagnostic:{method:error.method,rpcCode:error.rpcCode,reason:error.reason}}:{})});
@@ -128,8 +148,8 @@ export class MiniRuntime {
     for(const [id,live] of this.live)if(this.sessions.get(id)?.cwd===session.cwd&&(live.busy||(live.terminal&&!(readOnly&&id===session.id))))throw new Error(id===session.id?'CLOSE_TERMINAL_OR_WAIT_FOR_TURN':'WORKSPACE_IN_USE');
   }
   private async connect(session:Session):Promise<Live> {
+    if(this.authParking||!this.authReady())throw new Error('CODEX_AUTH_BUSY_OR_UNVERIFIED');
     const existing=this.live.get(session.id);if(existing)return existing;
-    if(!this.authReady())throw new Error('CODEX_AUTH_BUSY_OR_UNVERIFIED');
     if(this.live.size>=this.maxLiveSessions){
       const idle=[...this.live].find(([id,value])=>!value.busy&&!value.terminal&&!value.uncertain&&!this.processing.has(id)&&!value.approvals.size);
       if(!idle)throw new Error('SESSION_LIMIT');
@@ -140,7 +160,7 @@ export class MiniRuntime {
     // Explicit reopen is the recovery boundary. Never attach to a reused PID.
     if(session.process){const inspector=new NativeProcessInspector(),list=await inspector.list();if(list.some(p=>sameProcess(p,session.process!)))await inspector.stopTree(session.process,descendants(session.process,list));session.process=undefined;this.save(session);}
     const rpc=this.factory(session.cwd,(method,params,id)=>this.notification(session,method,params,id),()=>{
-      const live=this.live.get(session.id);if(live?.rpc===rpc){const viewer=this.viewers.get(session.id);if(viewer)this.terminalSink?.({connectionId:viewer.request.connectionId,sessionId:session.id,type:'state',status:'interrupted'});this.viewers.delete(session.id);this.live.delete(session.id);session.status='interrupted';try{this.emit(session,'state',{status:'interrupted',reason:'APP_SERVER_EXIT'});}catch{try{this.save(session);}catch{/* Persistent runtime is already stopping. */}}}
+      const live=this.live.get(session.id);if(live?.rpc===rpc&&!this.authParking){const viewer=this.viewers.get(session.id);if(viewer)this.terminalSink?.({connectionId:viewer.request.connectionId,sessionId:session.id,type:'state',status:'interrupted'});this.viewers.delete(session.id);this.live.delete(session.id);session.status='interrupted';try{this.emit(session,'state',{status:'interrupted',reason:'APP_SERVER_EXIT'});}catch{try{this.save(session);}catch{/* Persistent runtime is already stopping. */}}}
     },identity=>{session.process=identity;this.save(session);});
     const live:Live={rpc,busy:false,terminal:false,approvals:new Map()};this.live.set(session.id,live);
     try {

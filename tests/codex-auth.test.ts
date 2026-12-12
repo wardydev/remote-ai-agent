@@ -56,10 +56,17 @@ describe('Codex account coordination without real login',()=>{
  });
  it('refuses account mutations while analysis is unresolved without spawning auth processes',()=>{
   const f=fixture();f.ledger.accept({id:randomUUID(),actorId:'123',expiresAt:new Date(Date.now()+10000).toISOString(),payload:{action:'analyze',projectId:'p',scriptId:'s',lines:50,configRevision:'a'.repeat(64),prompt:'fixture'}});
-  const command=f.command('switch');f.auth.execute(command);expect(f.ledger.authOperation(command.id)?.progress.code).toBe('BUSY');expect(f.sessions).toHaveLength(0);expect(f.calls).toEqual([]);
+  const command=f.command('switch');f.auth.execute(command);expect(f.ledger.authOperation(command.id)?.progress.code).toBe('AUTH_TASK_ACTIVE');expect(f.sessions).toHaveLength(0);expect(f.calls).toEqual([]);
  });
  it('does not start a login if usage processes cannot be quiesced',async()=>{
   const f=fixture();f.quiesce.mockResolvedValue(false);const command=f.command('switch');f.auth.execute(command);expect((await f.wait(command)).code).toBe('BUSY');expect(f.sessions).toHaveLength(0);
+ });
+ it('keeps verified account state intact when Mini App preflight explains why switching is blocked',async()=>{
+  for(const code of ['AUTH_SESSION_ACTIVE','AUTH_APPROVAL_PENDING','AUTH_TERMINAL_OPEN','AUTH_SESSION_UNCERTAIN']as const){
+   const f=fixture();const check=f.command('check');f.auth.execute(check);await f.wait(check);const before=f.auth.state();const count=f.calls.length;
+   f.quiesce.mockRejectedValueOnce(new AuthRpcError(code));const change=f.command('switch');f.auth.execute(change);const result=await f.wait(change);
+   expect(result.status).toBe('failed');expect(result.code).toBe(code);expect(f.auth.state()).toEqual(before);expect(f.calls).toHaveLength(count);expect(f.calls).not.toContain('account/logout');
+  }
  });
  it('clears summary context and changes generation after verified identity changes',async()=>{
   const f=fixture();const check=f.command('check');f.auth.execute(check);await f.wait(check);const generation=f.auth.state().generation;

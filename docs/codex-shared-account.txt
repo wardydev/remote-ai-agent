@@ -33,7 +33,10 @@ Persyaratan
   dapat membuat sesi keyring lama tidak terbaca; setelah konfigurasi, gunakan login
   bersama untuk memasang akun baru. Jangan hapus keyring/auth.json secara manual.
 - Agent online, tidak ada investigasi/tugas Codex yang belum selesai, serta tidak ada
-  terminal Mini App aktif. Tutup juga Codex eksternal yang memakai CODEX_HOME sama.
+  terminal Mini App aktif. Chat Mini App yang diam diparkir otomatis: proses native
+  ditutup dan threadId/riwayat tetap disimpan. Setelah akun terverifikasi, kirim pesan
+  pada percakapan lama untuk membuka proses baru dan mencoba thread/resume.
+  Tutup juga Codex eksternal yang memakai CODEX_HOME sama.
 - Cache harus berupa kredensial ChatGPT lengkap, termasuk refresh token dan account_id,
   serta muat dalam batas paket protokol 16 KiB. API key dan access token tunggal ditolak.
 - Tidak diperlukan variabel token baru pada ENV_FILE. AGENT_CREDENTIALS tetap berisi
@@ -81,6 +84,14 @@ Batal, gangguan dan restart
 - Kunci penerima dan paket sumber hanya berada dalam memori. Jika Agent restart,
   operasi yang belum pasti tidak diputar ulang atau diberi status sukses. Periksa akun
   aktual dan selesaikan rekonsiliasi sebelum memulai percobaan baru.
+- Sesi diam tidak lagi menghasilkan BUSY hanya karena proses App Server masih hidup.
+  Penghambat ditampilkan terpisah: AUTH_TASK_ACTIVE (tugas/unknown ledger),
+  AUTH_SESSION_ACTIVE (turn/pemrosesan aktif), AUTH_APPROVAL_PENDING,
+  AUTH_TERMINAL_OPEN, AUTH_SESSION_UNCERTAIN (penutupan belum terverifikasi).
+  Untuk AUTH_TERMINAL_OPEN, klik Akhiri di panel terminal Mini App; tombol Chat saja
+  hanya berpindah tampilan. Selesaikan approval atau tunggu turn sebelum mengulang.
+  Riwayat dan threadId tidak dihapus saat parkir atau saat resume ditolak provider.
+  Resume tidak otomatis diganti dengan thread baru bila gagal; periksa error aktual.
 - Permintaan pergantian akun individual ditolak selama grup aktif. Aplikasi proyek
   yang dikelola supervisor tidak dihentikan oleh pergantian akun.
 
@@ -102,3 +113,15 @@ Batas validasi dan penerimaan produksi
 - Logout/revoke pada akun atau perangkat yang memakai kredensial bersama dapat
   memengaruhi sesi lain. Alur login masing-masing Agent tetap tersedia bila pemakaian
   cache bersama tidak sesuai untuk akun tersebut.
+
+Pembaruan perbaikan sesi diam
+- Perbarui dan build ulang Controller serta Agent Windows/VPS untuk kode perbaikan
+  parkir sesi dan penjelasan penghambat. Tidak ada migration tambahan; schema tetap 11.
+- Restart hanya Controller dan Agent yang diperbarui memakai ENV_FILE lama. Akun,
+  registry dan agent.sqlite tetap dipertahankan. Jangan menghapus jurnal untuk BUSY.
+- Setelah reconnect, Periksa akun pada kedua Agent. Buka percakapan lama, biarkan
+  diam, lalu Ganti akun semua Agent. Selesaikan satu kode di OpenAI. Setelah semua
+  terverifikasi, kembali ke percakapan lama dan kirim pesan untuk melanjutkan.
+- Pengujian lokal mencakup pergantian simulasi free ke plus dan thread/resume dengan
+  proses baru untuk identitas vps-01 dan rdp-01. Penerimaan login/resume nyata lintas
+  akun dan kestabilan refresh di mesin produksi tetap harus diverifikasi setelah deploy.
