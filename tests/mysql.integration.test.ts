@@ -69,6 +69,16 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
     try{await mini.create(first,'same',agentId);await mini.create(second,'same',other);const restarted=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32));expect((await restarted.session(first))?.agentId).toBe(agentId);expect((await restarted.session(second))?.agentId).toBe(other);expect((await restarted.sessions()).filter(s=>s.id===first||s.id===second)).toHaveLength(2);expect(await new MySqlMiniStore(pool,'999',agentId,'ab'.repeat(32)).session(second)).toBeUndefined();}
     finally{await pool.execute('DELETE FROM raa_mini_sessions WHERE id IN (?,?)',[first,second]);}
   });
+  it('renames and archives Mini App sessions only on a scoped receipt, and preserves restore across duplicate receipts',async()=>{
+    const mini=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32)),id=randomUUID();await mini.create(id,'poc');await mini.metadata(id,{title:'Investigasi Windows'});
+    expect((await new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32)).session(id))?.title).toBe('Investigasi Windows');
+    const command={id:randomUUID(),sessionId:id,projectId:'poc',actorId:actor,expiresAt:Date.now()+60000,action:'archive' as const};await mini.command(command);expect((await mini.session(id))?.archived).toBe(false);
+    await new MySqlMiniStore(pool,'999',agentId,'ab'.repeat(32)).archiveReceipt(id,command.id);expect((await mini.session(id))?.archived).toBe(false);
+    await mini.archiveReceipt(id,randomUUID());expect((await mini.session(id))?.archived).toBe(false);
+    await mini.archiveReceipt(id,command.id);expect((await mini.session(id))?.archived).toBe(true);
+    await mini.metadata(id,{archived:false});await mini.archiveReceipt(id,command.id);expect((await mini.session(id))?.archived).toBe(false);expect((await mini.session(id))?.title).toBe('Investigasi Windows');
+    const unrelated={...command,id:randomUUID(),action:'open' as const};await mini.command(unrelated);await mini.archiveReceipt(id,unrelated.id);expect((await mini.session(id))?.archived).toBe(false);
+  });
   it('persists encrypted Mini App packets with contiguous acks and command deduplication',async()=>{
     const mini=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32)),id=randomUUID();await mini.create(id,'poc');
     const command={id:randomUUID(),sessionId:id,projectId:'poc',actorId:actor,expiresAt:Date.now()+60000,action:'open' as const};

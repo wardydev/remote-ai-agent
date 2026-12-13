@@ -11,7 +11,7 @@ export class CodexAuthService{
  private async gate(){const current=await this.store.state(this.agentId);this.usage.authGate(this.agentId,!!current.activeOperationId,current.state?.generation);if(!current.activeOperationId)this.challenge=undefined;}
  async view(withChallenge=false){const current=await this.store.state(this.agentId);const operations=await this.store.operations(this.agentId,this.actorId);const active=operations.find(value=>value.command.id===current.activeOperationId);
   const agent=this.agents.list().find(value=>value.id===this.agentId);const available=this.available();const challenge=this.challenge;
-  return {enabled:true,available,agentOnline:!!agent?.online,agentSupported:!!agent?.capabilities?.includes('codex.auth'),busy:!!current.activeOperationId,state:current.state??null,operations,
+  return {agentId:this.agentId,enabled:true,available,agentOnline:!!agent?.online,agentSupported:!!agent?.capabilities?.includes('codex.auth'),busy:!!current.activeOperationId,state:current.state??null,operations,
    stale:!agent?.online||!current.state||current.state.status==='unknown'||Date.now()-Date.parse(current.state.checkedAt)>300000,
    ...(withChallenge&&available&&active?.status==='waiting_user'&&challenge?.operationId===active.command.id&&challenge.generation===current.state?.generation&&Date.parse(challenge.expiresAt)>Date.now()?{challenge}:{})};
  }

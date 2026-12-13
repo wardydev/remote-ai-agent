@@ -1,0 +1,70 @@
+PENYESUAIAN PEMULIHAN MINI APP / PERCAKAPAN / AKUN
+
+Perubahan
+- Terminal tidak bergantung pada berhasilnya thread/resume AI Chat. Jika chat lama
+  ditolak, pilih Buka terminal tanpa memulihkan chat. Thread lama tetap disimpan;
+  kegagalan resume tidak diam-diam membuat thread pengganti.
+- Workspace terkunci menampilkan sesi penghambat beserta tombol Tutup sesi penghambat.
+  Dad mengonfirmasi penghentian pekerjaan/terminal pada sesi tersebut. Tunggu ACK,
+  lalu ulangi tindakan yang tadi gagal. Sistem tidak memutar ulang tindakan itu.
+- Akhiri pada terminal mengirim perintah lewat Controller/Agent, termasuk ketika
+  koneksi realtime tidak siap. Tidak memerlukan login ke terminal yang terkunci.
+  Hasil sukses hanya ditampilkan sesudah Agent mengonfirmasi.
+- Judul default menyertakan ID singkat, dapat diubah melalui Ubah nama di daftar sesi.
+- Arsipkan menutup proses sesi lalu menyembunyikannya dari daftar aktif. Jika gagal
+  atau offline, arsip tidak dianggap selesai. Pulihkan tersedia pada Arsip percakapan.
+  Metadata arsip disimpan di MySQL; isi percakapan, jurnal dan thread tetap disimpan.
+- Fullscreen menghitung safeAreaInset dan contentSafeAreaInset Telegram untuk header,
+  terminal, dan sidebar. Perubahan inset/orientasi/keyboard memicu perhitungan ulang.
+- Dashboard Akun bersama menyediakan Ganti akun semua Agent dan Samakan akun aktif
+  ke Agent lain. Yang kedua menggunakan akun sumber saat ini tanpa otorisasi baru.
+- Kartu Akun individual memiliki pilihan Agent sendiri; tindakan di kartu tersebut
+  hanya memengaruhi Agent terpilih. Status dan hasil terbaru tiap Agent ditampilkan.
+- CLI Codex yang sudah berjalan di terminal perlu dibuka ulang setelah pergantian
+  kredensial. Tidak ada penimpaan memori proses CLI yang sedang berjalan.
+
+Deployment (setelah perubahan sudah tersedia pada remote Git)
+1. Selesaikan pekerjaan Codex aktif. Hentikan Agent Windows menggunakan mekanisme lama.
+2. Pada VPS:
+   cd /home/akunbox-arkad/htdocs/arkad.akunbox.cloud
+   pm2 stop remote-ai-controller arkad-agent-vps
+   git pull --ff-only
+   pnpm install --frozen-lockfile
+   pnpm build
+3. Jalankan migrasi Controller memakai ENV_FILE yang benar (instalasi Dad: .env):
+   ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pnpm db:migrate
+   ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pnpm db:verify
+   Harapan: migration 12. Menambah title/archived, mempertahankan sesi dan data lama.
+4. PowerShell Windows, pengguna OS yang biasa menjalankan Agent:
+   cd C:\Users\Administrator\Downloads\remote-ai-agent
+   git pull --ff-only
+   pnpm.cmd install --frozen-lockfile
+   pnpm.cmd build
+5. Jalankan VPS:
+   ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pm2 restart remote-ai-controller --update-env
+   ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env.agent-vps pm2 restart arkad-agent-vps --update-env
+   pm2 save
+6. Jalankan Windows memakai startup lama atau foreground (satu instance saja):
+   $env:ENV_FILE = (Resolve-Path .env.agent).Path
+   pnpm.cmd --filter @remote/agent start
+7. Tutup/buka ulang Mini App atau muat ulang browser agar JavaScript baru digunakan.
+   Jangan menghapus agent.sqlite, auth.json, MINI_APP_DATA_KEY, registry atau riwayat.
+
+Penerimaan pada produksi
+- Buka percakapan lama pada rdp-01. Jika resume gagal, baca diagnostik dan buka terminal
+  tanpa resume. Pastikan perintah pendek dapat dijalankan di folder proyek yang benar.
+- Buka dua percakapan pada proyek sama, terminal di satu sesi. Pastikan sesi lain
+  menampilkan pemegang lock. Tutup pemegangnya dengan konfirmasi, kemudian ulangi.
+- Ubah judul, arsipkan, buka Arsip percakapan, pulihkan dan buka kembali sesi yang sama.
+- Uji fullscreen HP Telegram, header/toolbar/daftar sesi, keyboard, dan rotasi.
+- Pada dashboard, pilih Agent individual untuk Periksa/Uji. Untuk sinkron akun,
+  pilih sumber yang benar di Akun bersama dan gunakan Samakan akun aktif ke Agent lain.
+  Semua Agent harus online dan mendukung transfer; terminal aktif perlu diakhiri.
+- Pastikan hasil per Agent, bukan hanya identitas cache lama. Tutup/buka Codex CLI
+  di terminal setelah perubahan. Refresh token bersama tetap perlu diuji di mesin nyata.
+
+Batas pengujian lokal
+- Browser memakai fixture Telegram/RPC untuk pengujian alur, fullscreen, dan kegagalan.
+- MySQL pengujian terpisah memverifikasi migration/metadata/ACK/restore/restart dan scope.
+- Pengujian tidak mengubah akun OpenAI produksi atau mengakses desktop Windows/VPS Dad.
+  Keberhasilan provider resume/login serta tampilan Telegram fisik perlu uji di atas.

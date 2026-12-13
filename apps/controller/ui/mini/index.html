@@ -17,7 +17,7 @@
       <div class="rail-section">WORKSPACE</div>
       <label class="sr-only" for="project">Pilih workspace</label><select id="project"><option value="">Pilih project…</option></select>
       <button id="new-session" class="new-session">＋ Percakapan baru</button>
-      <div class="rail-section recent-heading">RECENT SESSIONS</div><nav id="sessions" aria-label="Percakapan tersimpan"></nav>
+      <div class="rail-section recent-heading">RECENT SESSIONS</div><button id="toggle-archive" class="text-button">Arsip percakapan</button><nav id="sessions" aria-label="Percakapan tersimpan"></nav>
       <div class="rail-bottom"><span class="avatar">D</span><div>Dad’s workspace<small>Native Codex · Multi workspace</small></div><button id="logout" class="icon-button" title="Keluar" aria-label="Keluar">⏻</button></div>
     </aside>
     <main>
@@ -34,7 +34,7 @@
       <section id="terminal-panel" class="terminal-panel" hidden aria-label="Terminal interaktif">
         <div class="terminal-heading"><div class="terminal-title"><button id="terminal-back" class="secondary">Chat</button><button id="terminal-project" class="terminal-project">Pilih project</button><small id="terminal-state" role="status">Menghubungkan…</small></div><div class="terminal-actions"><button id="terminal-keyboard" class="secondary" aria-label="Buka keyboard">Keyboard</button><button id="terminal-fullscreen" class="secondary" aria-label="Ubah fullscreen">Fullscreen</button><button id="terminal-close" class="secondary" aria-label="Hentikan terminal">Akhiri</button></div></div>
         <div class="terminal-location"><span id="terminal-cwd">Folder project</span><span id="terminal-latency"></span></div>
-        <div id="terminal"></div><pre id="terminal-fallback" hidden></pre>
+        <div id="terminal-blockers" class="terminal-blockers" aria-live="polite"></div><div id="terminal"></div><pre id="terminal-fallback" hidden></pre>
         <div id="terminal-connection" class="terminal-connection" hidden><span id="terminal-connection-text">Menghubungkan terminal…</span><button id="terminal-retry" class="secondary" hidden>Hubungkan ulang</button></div>
         <div class="terminal-keys"><button id="terminal-ctrl" aria-pressed="false">Ctrl</button><button data-key="\u0003">Ctrl+C</button><button data-key="\u001b">Esc</button><button data-key="\t">Tab</button><button data-key="\u001b[A" aria-label="Atas">↑</button><button data-key="\u001b[B" aria-label="Bawah">↓</button><button data-key="\u001b[D" aria-label="Kiri">←</button><button data-key="\u001b[C" aria-label="Kanan">→</button><button id="terminal-paste">Paste</button></div>
         <form id="terminal-form" hidden><input id="terminal-input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Perintah PowerShell…" aria-label="Perintah terminal"><button class="secondary">Kirim</button></form>

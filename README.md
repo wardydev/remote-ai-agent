@@ -115,3 +115,5 @@ Percakapan Kids memakai [agent loop LLM](docs/agent-loop.md) dengan tool status/
 ### Telegram Mini App
 
 Chat Codex native, terminal RDP, approval, preview gambar, dan review Commit/Push: [setup dan pengujian](docs/mini-app.md). Controller tetap memakai long polling yang sekarang.
+
+Pemulihan terminal/sesi lama, judul dan arsip percakapan, serta safe area fullscreen Telegram: [penyesuaian Mini App](docs/mini-app-recovery.txt), membutuhkan migration 12 dan pembaruan Controller/kedua Agent.

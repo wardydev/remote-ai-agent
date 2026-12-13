@@ -37,7 +37,7 @@ export class CodexAuthGroups{
  private message(agentId:string,type:string,payload:object){return this.send(agentId,{version:1,messageId:randomUUID(),agentId,timestamp:new Date().toISOString(),type,payload});}
  async busy(){return (await this.store.list(this.actorId)).some(g=>!groupTerminal(g.status));}
  private async prune(group:AuthGroup){if(this.pruned.has(group.id))return;const released=this.message(group.sourceAgentId,'codex.auth.transfer.release',{operationId:group.sourceOperationId});for(const target of group.targets){this.offers.delete(target.operationId);this.bundles.delete(target.operationId);}if(this.pruned.size>40)this.pruned.clear();if(released)this.pruned.add(group.id);}
- async view(){return {enabled:true,agents:await Promise.all([...this.services].map(async([agentId,service])=>({agentId,transferSupported:this.agents.list().some(a=>a.id===agentId&&a.online&&a.capabilities?.includes('codex.auth.transfer')),...await service.view(true)}))),groups:await this.store.list(this.actorId)};}
+ async view(){return {enabled:true,agents:await Promise.all([...this.services].map(async([agentId,service])=>({transferSupported:this.agents.list().some(a=>a.id===agentId&&a.online&&a.capabilities?.includes('codex.auth.transfer')),...await service.view(true)}))),groups:await this.store.list(this.actorId)};}
  async start(id:string,sourceAgentId:string,targetIds:string[],confirmed:boolean,mode:AuthGroup['mode']='switch'){
   if(!confirmed)throw new Error('CONFIRMATION_REQUIRED');
   if(targetIds.length<1||targetIds.length>8||new Set([sourceAgentId,...targetIds]).size!==targetIds.length+1)throw new Error('REQUEST_CONFLICT');

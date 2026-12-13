@@ -25,7 +25,7 @@ export async function migrateDatabase(pool: Pool): Promise<void> {
       version INT PRIMARY KEY, checksum CHAR(64) NOT NULL, applied_at BIGINT NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
     // The same relative depth works from src/ and compiled dist/.
-    for (const [version,filename] of [[1,'0001_tasks.sql'],[2,'0002_ai_integration.sql'],[3,'0003_dashboard.sql'],[4,'0004_codex_auth.sql'],[5,'0005_voice.sql'],[6,'0006_conversation_memory.sql'],[7,'0007_agent_loop.sql'],[8,'0008_mini_app.sql'],[9,'0009_workspaces.sql'],[10,'0010_workspace_receipts.sql'],[11,'0011_codex_auth_groups.sql']] as const) {
+    for (const [version,filename] of [[1,'0001_tasks.sql'],[2,'0002_ai_integration.sql'],[3,'0003_dashboard.sql'],[4,'0004_codex_auth.sql'],[5,'0005_voice.sql'],[6,'0006_conversation_memory.sql'],[7,'0007_agent_loop.sql'],[8,'0008_mini_app.sql'],[9,'0009_workspaces.sql'],[10,'0010_workspace_receipts.sql'],[11,'0011_codex_auth_groups.sql'],[12,'0012_mini_session_management.sql']] as const) {
       const sql = await readFile(new URL('../../../migrations/'+filename, import.meta.url), 'utf8');
       const checksum = createHash('sha256').update(sql).digest('hex');
       const [applied] = await connection.execute<RowDataPacket[]>('SELECT checksum FROM raa_schema_migrations WHERE version=?',[version]);
@@ -44,6 +44,8 @@ export async function migrateDatabase(pool: Pool): Promise<void> {
           const [columns]=await connection.query<RowDataPacket[]>("SHOW COLUMNS FROM raa_audit_logs LIKE 'codex_auth_operation_id'");if(columns.length)continue;
         }
         if(statement.startsWith('ALTER TABLE raa_codex_auth_operations ADD COLUMN transfer_json')){const [columns]=await connection.query<RowDataPacket[]>("SHOW COLUMNS FROM raa_codex_auth_operations LIKE 'transfer_json'");if(columns.length)continue;}
+        const miniColumn=/^ALTER TABLE raa_mini_sessions ADD COLUMN (title|archived) /.exec(statement)?.[1];
+        if(miniColumn){const [columns]=await connection.query<RowDataPacket[]>('SHOW COLUMNS FROM raa_mini_sessions LIKE ?',[miniColumn]);if(columns.length)continue;}
         const usageColumn = /^ALTER TABLE raa_ai_usage ADD COLUMN (audio_seconds|voice_message_id) /.exec(statement)?.[1];
         if (usageColumn) {
           const [columns] = await connection.query<RowDataPacket[]>('SHOW COLUMNS FROM raa_ai_usage LIKE ?', [usageColumn]);
@@ -60,8 +62,9 @@ export async function migrateDatabase(pool: Pool): Promise<void> {
 }
 export async function verifyDatabase(pool: Pool): Promise<void> {
   const [rows] = await pool.query<RowDataPacket[]>('SELECT MAX(version) AS version FROM raa_schema_migrations');
-  if (Number(rows[0]?.version) !== 11) throw new Error('Migration version mismatch');
+  if (Number(rows[0]?.version) !== 12) throw new Error('Migration version mismatch');
   await pool.query('SELECT audio_seconds,voice_message_id FROM raa_ai_usage LIMIT 0');
+  await pool.query('SELECT title,archived FROM raa_mini_sessions LIMIT 0');
   await pool.query('SELECT transfer_json FROM raa_codex_auth_operations LIMIT 0');
   await pool.query('SELECT cancel_requested FROM raa_tasks LIMIT 0');
   await pool.query('SELECT codex_auth_operation_id FROM raa_audit_logs LIMIT 0');

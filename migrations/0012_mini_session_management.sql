@@ -1,0 +1,2 @@
+ALTER TABLE raa_mini_sessions ADD COLUMN title VARCHAR(120) NULL;
+ALTER TABLE raa_mini_sessions ADD COLUMN archived BOOLEAN NOT NULL DEFAULT FALSE;

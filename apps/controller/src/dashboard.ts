@@ -125,13 +125,13 @@ export function installDashboard(app: FastifyInstance,config: ControllerConfig,s
   app.post('/dashboard/api/codex/groups/:id/cancel',safe(async request=>{
     const {id}=z.object({id:z.string().uuid()}).parse(request.params);if(!services.authGroups)throw new Error('CODEX_AUTH_UNAVAILABLE');return {requested:await services.authGroups.cancel(id)};
   }));
-  app.get('/dashboard/api/codex/auth',safe(async()=>services.codexAuth?services.codexAuth.view(true):{enabled:false}));
+  app.get('/dashboard/api/codex/auth',safe(async request=>{const {agentId}=z.object({agentId:resourceId.optional()}).strict().parse(request.query);const service=agentId?services.authServices?.get(agentId):services.codexAuth;if(agentId&&!service)throw new Error('CODEX_AUTH_UNAVAILABLE');return service?service.view(true):{enabled:false};}));
   app.post('/dashboard/api/codex/auth',safe(async request=>{
     const input=z.object({id:z.string().uuid(),action:z.enum(['check','connect','switch','logout','test']),agentId:resourceId.optional(),confirmed:z.boolean().default(false)}).strict().parse(request.body);
     const service=input.agentId?services.authServices?.get(input.agentId):services.codexAuth;if(!service)throw new Error('CODEX_AUTH_UNAVAILABLE');return service.request(input.id,input.action,input.confirmed);
   }));
   app.post('/dashboard/api/codex/auth/:id/cancel',safe(async request=>{
-    const {id}=z.object({id:z.string().uuid()}).parse(request.params);if(!services.codexAuth)throw new Error('CODEX_AUTH_UNAVAILABLE');return {requested:await services.codexAuth.cancel(id)};
+    const {id}=z.object({id:z.string().uuid()}).parse(request.params);const {agentId}=z.object({agentId:resourceId.optional()}).strict().parse(request.query);const service=agentId?services.authServices?.get(agentId):services.codexAuth;if(!service)throw new Error('CODEX_AUTH_UNAVAILABLE');return {requested:await service.cancel(id)};
   }));
   app.addHook('onClose',async () => { sessions.clear(); attempts.clear(); });
 }

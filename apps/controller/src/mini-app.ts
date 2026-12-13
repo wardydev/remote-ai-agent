@@ -72,6 +72,15 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
     const row=await workspaces?.operation(id);if(!row||!allowedAgents.includes(row.agentId))return reply.code(404).send({code:'WORKSPACE_OPERATION_NOT_FOUND'});
     const {fingerprint:_private,...receipt}=row;return receipt;
   });
+  app.post('/mini-api/sessions/:id',async(req,reply)=>{
+    const id=z.string().uuid().safeParse((req.params as {id:string}).id),patch=z.object({title:z.string().trim().min(1).max(120).optional(),restore:z.literal(true).optional()}).strict().safeParse(req.body);
+    if(!id.success||!patch.success||(!patch.data.title&&!patch.data.restore))return reply.code(400).send({code:'INVALID_SESSION_UPDATE'});
+    const session=await store.session(id.data);if(!session)return reply.code(404).send({code:'UNKNOWN_SESSION'});
+    if(!allowedAgents.includes(session.agentId??config.AGENT_ID))return reply.code(403).send({code:'WORKSPACE_MISMATCH'});
+    if(!store.metadata)return reply.code(409).send({code:'AGENT_UPGRADE_OR_CONNECTION_REQUIRED'});
+    if(patch.data.restore&&(await store.sessions()).filter(s=>!s.archived).length>=80)return reply.code(409).send({code:'SESSION_LIMIT'});
+    await store.metadata(id.data,{...(patch.data.title?{title:patch.data.title}:{}),...(patch.data.restore?{archived:false}:{})});return {ok:true};
+  });
   app.post('/mini-api/command',async(req,reply)=>{
     const input=req.body as Record<string,unknown>|undefined;
     if(!input||'actorId'in input)return reply.code(400).send({code:'INVALID_COMMAND'});
@@ -82,11 +91,13 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
     const session=await store.session(command.sessionId);
     const agentId=session?.agentId??command.agentId??config.AGENT_ID;
     if(!allowedAgents.includes(agentId)||(command.agentId&&command.agentId!==agentId))return reply.code(409).send({code:'WORKSPACE_MISMATCH'});
+    if((command.action==='archive'||command.action==='open'&&command.surface)&&!registry.list().some(a=>a.id===agentId&&a.capabilities?.includes('mini.sessions')))return reply.code(409).send({code:'AGENT_UPGRADE_OR_CONNECTION_REQUIRED'});
     if(!session) {
       if(command.action!=='open'||!(await tasks.scripts(agentId))?.projects.some(p=>p.id===command.projectId))return reply.code(404).send({code:'UNKNOWN_WORKSPACE'});
       if(!online(agentId))return reply.code(409).send({code:'AGENT_UPGRADE_OR_CONNECTION_REQUIRED'});
       await store.create(command.sessionId,command.projectId,agentId);
-    }else if(session.projectId!==command.projectId)return reply.code(409).send({code:'WORKSPACE_MISMATCH'});
+    }else if(session.archived&&command.action!=='archive')return reply.code(409).send({code:'SESSION_ARCHIVED'});
+    else if(session.projectId!==command.projectId)return reply.code(409).send({code:'WORKSPACE_MISMATCH'});
     const record=await store.command(command);
     if(!record.fresh)return{status:record.status,replayed:false};
     const {agentId:_routingAgent,...wireCommand}=command;
@@ -118,7 +129,7 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
       const parts=await store.event(packet.sessionId,packet.eventId);
       if(parts.length===packet.parts&&parts.every((p,i)=>p.part===i)){
         const event=JSON.parse(Buffer.concat(parts.map(p=>Buffer.from(p.body,'base64'))).toString());
-        if(event.kind==='command'&&typeof event.data?.id==='string')await store.commandStatus(event.data.id,'accepted');
+        if(event.kind==='command'&&typeof event.data?.id==='string'){if(event.data.action==='archive')await store.archiveReceipt?.(packet.sessionId,event.data.id);await store.commandStatus(event.data.id,'accepted');}
         if(event.kind==='error'&&typeof event.data?.commandId==='string')await store.commandStatus(event.data.commandId,'failed');
         if(event.kind==='artifact'&&store instanceof MySqlMiniStore&&event.data.body){await saveArtifact(packet.sessionId,event.data,store);const {body,...metadata}=event.data;await store.artifactMetadata(parts,metadata);}
       }

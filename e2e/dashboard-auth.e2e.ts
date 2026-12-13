@@ -13,12 +13,14 @@ test('one dashboard authorization displays both Agents, applies one group and re
   if(pathname==='/dashboard/app.js'||pathname==='/dashboard/app.css')return route.fulfill({contentType:pathname.endsWith('.js')?'text/javascript':'text/css',body:readFileSync(new URL('../apps/controller/ui/'+pathname.split('/').at(-1),import.meta.url),'utf8')});
   if(pathname.endsWith('/session'))return route.fulfill({json:{authenticated:true}});
   if(pathname.endsWith('/state'))return route.fulfill({json:snapshot});
-  if(pathname.endsWith('/codex/auth'))return route.fulfill({json:auth});
+  if(pathname.endsWith('/codex/auth')){if(route.request().method()==='POST'){requests.push(route.request().postDataJSON());return route.fulfill({json:{status:'pending'}});}return route.fulfill({json:{...auth,agentId:url.searchParams.get('agentId')??'rdp-01'}});}
   if(pathname.endsWith('/codex/accounts'))return route.fulfill({json:accounts});
   if(pathname.endsWith('/codex/groups')){const body=route.request().postDataJSON();requests.push(body);const group={...body,status:'waiting_user',sourceStarted:true,sourceOperationId:'source-op',sourceStatus:'waiting_user',createdAt:Date.now(),cancelRequested:false,targets:body.targetAgentIds.map((agentId:string)=>({agentId,status:'preparing'}))};accounts.groups.unshift(group);Object.assign(accounts.agents[1],{challenge:{operationId:'source-op',expiresAt,userCode:'123456',verificationUrl:'https://auth.openai.com/codex/device'}});return route.fulfill({json:group});}
   return route.fulfill({status:404,json:{error:'NOT_FOUND'}});
  });
  await page.goto('/dashboard#codex');await expect(page.getByRole('heading',{name:'Satu login untuk semua Agent'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Samakan akun aktif ke Agent lain',exact:true})).toBeEnabled();
+ await page.getByLabel('Agent untuk pengaturan individual').selectOption('vps-01');await expect(page.locator('.auth-card').last()).toContainText('AKUN INDIVIDUAL · vps-01');await page.getByRole('button',{name:'Periksa akun',exact:true}).click();await expect.poll(()=>requests.length).toBe(1);expect(requests.pop()).toMatchObject({agentId:'vps-01',action:'check'});
  await page.getByRole('button',{name:'Ganti akun semua Agent',exact:true}).click();expect(requests).toHaveLength(0);await expect(page.locator('#panel')).toContainText('vps-01 → rdp-01');
  await page.getByRole('button',{name:'Ya, terapkan',exact:true}).click();await expect(page.getByLabel('Kode otorisasi akun bersama')).toHaveText('123456');expect(requests).toHaveLength(1);expect(requests[0]).toMatchObject({sourceAgentId:'vps-01',targetAgentIds:['rdp-01'],mode:'switch',confirmed:true});
  await expect(page.getByRole('link',{name:'Buka halaman otorisasi',exact:true})).toHaveAttribute('href','https://auth.openai.com/codex/device');

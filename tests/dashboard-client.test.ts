@@ -9,6 +9,7 @@ class DomNode {
   text='';onclick?:()=>unknown;onsubmit?:(event:unknown)=>unknown;onchange?:()=>unknown;
   constructor(readonly tagName:string,readonly doc:any){}
   append(...items:any[]){for(const item of items.flat(Infinity)){if(item===null||item===undefined)continue;const child=item instanceof DomNode?item:this.doc.createTextNode(String(item));child.parent=this;this.children.push(child);}}
+  prepend(...items:any[]){const before=[...this.children];this.children=[];this.append(...items,...before);}
   replaceChildren(...items:any[]){this.children.forEach(child=>child.parent=undefined);this.children=[];this.text='';this.append(...items);}
   setAttribute(key:string,value:string){this.attrs[key]=value;if(key==='value')this.valueOverride=value;if(['checked','selected','disabled','hidden'].includes(key))(this as any)[key]=true;}
   get value():string{return this.valueOverride??(this.tagName==='SELECT'?(this.options.find(node=>node.selected)??this.options[0])?.value??'':this.attrs.value??'');}

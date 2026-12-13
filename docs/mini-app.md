@@ -188,3 +188,11 @@ Saat reattach terminal yang sudah hidup, layar masuk fase replay singkat dan bar
 
 Panduan setup Agent VPS, pendaftaran GitHub/folder, CloudPanel, cookies backend via curl,
 serta pengujian lokal/ngrok: [workspaces.md](workspaces.md). Controller memerlukan migrasi 9.
+
+## Pemulihan sesi, arsip, dan fullscreen Telegram
+
+Perubahan terbaru memerlukan migration **12** di Controller dan pembaruan/build/restart Controller serta kedua Agent. Lihat [langkah penyesuaian](mini-app-recovery.txt). Riwayat dan thread lama tetap disimpan; Codex dapat menolak resume thread, sehingga keberhasilan login tidak otomatis membuktikan resume lintas akun. Terminal dapat dibuka tanpa resume chat.
+
+Daftar percakapan menampilkan judul atau nama project beserta ID pendek. **Ubah nama**, **Arsipkan**, dan **Arsip percakapan → Pulihkan** tersedia. Arsip menutup proses sesi setelah konfirmasi Dad dan menunggu ACK Agent; jika Agent offline/gagal, percakapan tetap terlihat. Arsip bersifat dapat dipulihkan dan tidak menghapus file proyek atau akun.
+
+Error workspace menampilkan sesi penghambat dan tombol menutupnya. **Akhiri** terminal memakai jalur perintah Agent meski koneksi realtime terputus; status berhasil hanya setelah konfirmasi Agent. Fullscreen memakai safe area sistem dan area kontrol Telegram ([referensi Telegram](https://core.telegram.org/bots/webapps#contentsafeareainset)); verifikasi browser mensimulasikan inset dan perubahan ukuran keyboard, sedangkan Telegram pada perangkat produksi tetap perlu pemeriksaan setelah deployment.

@@ -1,10 +1,11 @@
 import{test,expect,type Page}from'@playwright/test';
 import{randomUUID}from'node:crypto';
-async function setup(page:Page,{history=false,multiAgent=false}={}){
+async function setup(page:Page,{history=false,multiAgent=false,resumeFailure=false,blockedWorkspace=false,archiveFailure=false,terminalBlocked=false}={}){
  const sessions=new Map<string,any>(),packets=new Map<string,any[]>(),commands:any[]=[],streams:any[]=[],approvals=new Map<string,string>(),operations=new Map<string,any>(),accounts=new Map<string,any>();
+ let failedResume=false,blocked=blockedWorkspace||terminalBlocked;
  const initial={id:randomUUID(),projectId:'poc',createdAt:Date.now(),updatedAt:Date.now()};sessions.set(initial.id,initial);
  const projects=multiAgent?[{id:'demo',name:'RDP project',agentId:'rdp-01',online:true},{id:'demo',name:'VPS project',agentId:'vps-01',online:true}]:[{id:'poc',name:'Dummy worker only'},{id:'bot-check',name:'Bot check service API'}];
- await page.addInitScript(()=>{(window as any).Telegram={WebApp:{initData:'synthetic-owner-session',ready(){},expand(){},setHeaderColor(){},setBackgroundColor(){},onEvent(){},requestFullscreen(){this.isFullscreen=true;},isFullscreen:false}};});
+ await page.addInitScript(()=>{(window as any).Telegram={WebApp:{initData:'synthetic-owner-session',ready(){},expand(){},setHeaderColor(){},setBackgroundColor(){},_events:{}as Record<string,()=>void>,onEvent(name:string,callback:()=>void){this._events[name]=callback;},requestFullscreen(){this.isFullscreen=true;this._events.fullscreenChanged?.();},isFullscreen:false}};});
  await page.route('https://telegram.org/**',route=>route.abort());
  function event(id:string,kind:string,data:any){const list=packets.get(id)||[];list.push({sessionId:id,sequence:list.length+1,eventId:randomUUID(),part:0,parts:1,body:Buffer.from(JSON.stringify({kind,data})).toString('base64')});packets.set(id,list);}
  await page.route('**/mini-api/**',async route=>{
@@ -29,12 +30,16 @@ async function setup(page:Page,{history=false,multiAgent=false}={}){
    if(body.operation.action==='backend.list')return route.fulfill({json:{id:randomUUID(),ok:true,code:'OK',data:[]}});
    return route.fulfill({json:{id:randomUUID(),ok:true,code:'OK',data:{saved:true}}});
   }
+  if(url.pathname.includes('/sessions/')){const row=sessions.get(url.pathname.split('/').at(-1)!);if(body.title)row.title=body.title;if(body.restore)row.archived=false;return route.fulfill({json:{ok:true}});}
   if(url.pathname.endsWith('/command')){
-   commands.push(body);if(body.action==='open'){
-    sessions.set(body.sessionId,{id:body.sessionId,projectId:body.projectId,agentId:body.agentId,createdAt:Date.now(),updatedAt:Date.now()});
+   commands.push(body);if(body.action==='archive'&&archiveFailure)return route.fulfill({status:409,json:{code:'AGENT_OFFLINE_NO_RETRY'}});if(body.action==='open'){
+    if(!sessions.has(body.sessionId))sessions.set(body.sessionId,{id:body.sessionId,projectId:body.projectId,agentId:body.agentId,createdAt:Date.now(),updatedAt:Date.now()});
+    if(resumeFailure&&!failedResume&&body.surface!=='terminal'){failedResume=true;event(body.sessionId,'error',{code:'CODEX_RPC_FAILED',commandId:body.id,diagnostic:{method:'thread/resume',reason:'POLICY_OR_PERMISSION',rpcCode:-32000}});return route.fulfill({json:{id:body.id,status:'dispatched'}});}
     event(body.sessionId,'state',{status:'ready',cwd:body.projectId==='bot-check'?'C:\\work\\bot-check-service-api':'C:\\work\\dummy-worker'});event(body.sessionId,'command',{id:body.id,status:'accepted',action:'open'});
    }
+   if(['terminal.close','close','archive'].includes(body.action)){if(body.action==='close')blocked=false;if(body.action==='archive')sessions.get(body.sessionId).archived=true;if(body.action==='terminal.close'){event(body.sessionId,'terminal.state',{status:'closed'});for(const stream of streams)if(stream.sessionId===body.sessionId&&!stream.closed)stream.end();}event(body.sessionId,'command',{id:body.id,status:'accepted',action:body.action});}
    if(body.action==='turn'){
+    if(blocked){event(body.sessionId,'error',{code:'WORKSPACE_IN_USE',commandId:body.id,blockers:[{sessionId:initial.id,projectId:'poc',status:'terminal_open'}]});return route.fulfill({json:{id:body.id,status:'dispatched'}});}
     event(body.sessionId,'user',{text:body.text,mode:body.mode});event(body.sessionId,'native',{method:'turn/started',params:{turn:{id:'test-turn'}}});
     if(body.mode==='code'){const id=randomUUID();approvals.set(id,body.sessionId);event(body.sessionId,'approval',{id,method:'item/commandExecution/requestApproval',details:{command:'node --check app.js'},expiresAt:Date.now()+60000});}
     else{event(body.sessionId,'native',{method:'item/completed',params:{item:{id:'answer',type:'agentMessage',text:'Struktur project diperiksa tanpa mengubah file.'}}});event(body.sessionId,'native',{method:'turn/completed',params:{turn:{id:'test-turn',status:'completed'}}});}
@@ -46,12 +51,12 @@ async function setup(page:Page,{history=false,multiAgent=false}={}){
   return route.fulfill({json:{ok:true}});
  });
  await page.routeWebSocket('**/mini-api/terminal',ws=>{
-  const stream={messages:[]as any[],sessionId:'',closed:false,outputSequence:0,flowControl:false};streams.push(stream);
+  const stream={disconnect:()=>ws.close({code:1008,reason:'test disconnected'}),end:()=>ws.send(JSON.stringify({type:'state',sessionId:stream.sessionId,status:'closed'})),messages:[]as any[],sessionId:'',closed:false,outputSequence:0,flowControl:false};streams.push(stream);
   const output=(text:string)=>ws.send(JSON.stringify({type:'output',sessionId:stream.sessionId,...(stream.flowControl?{sequence:++stream.outputSequence}:{}),data:Buffer.from(text).toString('base64')}));
   ws.onMessage(message=>{
    const value=JSON.parse(message.toString());stream.messages.push(value);
    if(value.type==='auth'){
-    stream.sessionId=value.sessionId;stream.flowControl=value.flowControl===true;const project=sessions.get(value.sessionId).projectId;
+    stream.sessionId=value.sessionId;stream.flowControl=value.flowControl===true;if(terminalBlocked&&blocked&&stream.sessionId!==initial.id){event(stream.sessionId,'error',{code:'WORKSPACE_IN_USE',blockers:[{sessionId:initial.id,projectId:'poc',status:'terminal_open'}]});ws.send(JSON.stringify({type:'error',code:'WORKSPACE_IN_USE',sessionId:stream.sessionId}));return;}const project=sessions.get(value.sessionId).projectId;
     ws.send(JSON.stringify({type:'state',sessionId:value.sessionId,status:history?'replaying':'ready',reset:true,cwd:project==='bot-check'?'C:\\work\\bot-check-service-api':'C:\\work\\dummy-worker'}));
     if(history){for(let i=0;i<32;i++)output(('HISTORY '+i+' '+'.'.repeat(4060)+'\u001b[6n\r\n').padEnd(4096,' '));ws.send(JSON.stringify({type:'state',status:'ready',readyAfter:stream.outputSequence,sessionId:stream.sessionId}));}
     output('PS C:\\work\\'+project+'> ');
@@ -147,4 +152,43 @@ test('replaces the account spinner with an explicit timeout and keeps retries re
  await page.locator('#check-agent-account').click();await page.getByRole('combobox',{name:'Agent',exact:true}).selectOption('vps-01');await page.getByRole('button',{name:'Periksa akun',exact:true}).click();await expect(page.locator('#workspace-result')).toContainText('Kids sedang memeriksa akun');
  for(let i=0;i<91;i++){await page.clock.runFor(1000);}
  await expect(page.locator('#workspace-result')).toContainText('90 detik');await expect(page.getByRole('button',{name:'Periksa akun',exact:true})).toBeDisabled();expect(f.commands.filter(c=>c.action==='account-check')).toHaveLength(1);
+});
+
+test('renames, archives and restores a conversation without losing the stored session',async({page},testInfo)=>{
+ const f=await setup(page);await page.locator('.project-card[data-project-id="bot-check"]').click();
+ if(await page.locator('#menu').isVisible())await page.locator('#menu').click();
+ page.once('dialog',dialog=>dialog.accept('Investigasi login Dad'));await page.getByRole('button',{name:'Ubah nama',exact:true}).click();await expect(page.locator('#sessions')).toContainText('Investigasi login Dad');
+ const id=[...f.sessions.values()].find(s=>s.projectId==='bot-check').id;
+ page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Arsipkan',exact:true}).click();await expect.poll(()=>f.sessions.get(id).archived).toBe(true);await expect(page.locator('#project-picker')).toBeVisible();
+ if(await page.locator('#menu').isVisible())await page.locator('#menu').click();await page.locator('#toggle-archive').click();await expect(page.locator('#sessions')).toContainText('Investigasi login Dad');await page.getByRole('button',{name:'Pulihkan',exact:true}).click();await expect.poll(()=>f.sessions.get(id).archived).toBe(false);await page.locator('#toggle-archive').click();await expect(page.locator('#sessions')).toContainText('Investigasi login Dad');expect(f.commands.filter(c=>c.action==='archive')).toHaveLength(1);await page.screenshot({path:testInfo.outputPath('session-management.png')});expect(f.errors).toEqual([]);
+});
+test('a rejected old AI thread still allows terminal recovery without deleting its conversation',async({page})=>{
+ const f=await setup(page,{resumeFailure:true});await page.locator('.project-card[data-project-id="poc"]').click();await expect(page.getByText('Buka terminal tanpa memulihkan chat',{exact:true})).toBeVisible();await expect(page.locator('.activity-card[open]')).toContainText('thread/resume');
+ await page.getByText('Buka terminal tanpa memulihkan chat',{exact:true}).click();await expect(page.locator('#terminal-state')).toHaveText('Terhubung');expect(f.commands.filter(c=>c.action==='open'&&c.surface==='terminal')).toHaveLength(1);expect(f.sessions.size).toBe(1);
+ page.once('dialog',dialog=>dialog.accept());await page.locator('#terminal-close').click();await expect(page.locator('#terminal-state')).toHaveText('Terminal diakhiri');expect(f.commands.filter(c=>c.action==='terminal.close')).toHaveLength(1);expect(f.errors).toEqual([]);
+});
+test('shows and closes the named workspace blocker before retrying a message',async({page})=>{
+ const f=await setup(page,{blockedWorkspace:true});await page.locator('.project-card[data-project-id="poc"]').click();if(await page.locator('#menu').isVisible())await page.locator('#menu').click();await page.locator('#new-session').click();
+ await page.locator('#prompt').fill('Periksa workspace');await page.locator('#send').click();await expect(page.getByRole('button',{name:'Tutup sesi penghambat',exact:true})).toBeVisible();await expect(page.locator('.activity-card[open]')).toContainText('terminal_open');
+ page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Tutup sesi penghambat',exact:true}).click();await expect.poll(()=>f.commands.filter(c=>c.action==='close').length).toBe(1);await page.locator('#prompt').fill('Periksa lagi');await page.locator('#send').click();await expect(page.locator('#messages')).toContainText('Struktur project diperiksa');expect(f.errors).toEqual([]);
+});
+test('keeps terminal and mobile session menu below Telegram controls through fullscreen and keyboard resize',async({page},testInfo)=>{
+ const f=await setup(page);await page.evaluate(()=>{const app=(window as any).Telegram.WebApp;app.safeAreaInset={top:44,bottom:20,left:0,right:0};app.contentSafeAreaInset={top:56,bottom:0,left:0,right:0};app._events.contentSafeAreaChanged();});
+ await page.locator('.project-card[data-project-id="bot-check"]').click();await page.locator('#tab-terminal').click();await expect(page.locator('#terminal-state')).toHaveText('Terhubung');
+ expect((await page.locator('#terminal-back').boundingBox())!.y).toBeGreaterThanOrEqual(100);
+ await page.locator('#terminal-back').click();if(await page.locator('#menu').isVisible()){expect((await page.locator('#menu').boundingBox())!.y).toBeGreaterThanOrEqual(100);await page.locator('#menu').click();expect((await page.locator('#new-session').boundingBox())!.y).toBeGreaterThanOrEqual(100);await page.locator('#menu').click();}
+ await page.locator('#tab-terminal').click();await page.setViewportSize({width:390,height:480});await expect.poll(async()=>Math.round((await page.locator('.shell').boundingBox())!.height)).toBeLessThanOrEqual(480);expect((await page.locator('#terminal-back').boundingBox())!.y).toBeGreaterThanOrEqual(100);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:testInfo.outputPath('telegram-safe-area.png')});expect(f.errors).toEqual([]);
+});
+
+test('ends a terminal via Agent command even after its realtime connection is disconnected',async({page})=>{
+ const f=await setup(page);await page.locator('.project-card[data-project-id="poc"]').click();await page.locator('#tab-terminal').click();await expect(page.locator('#terminal-state')).toHaveText('Terhubung');f.streams[0].disconnect();await expect(page.locator('#terminal-state')).toHaveText('Sambungan terjeda');
+ page.once('dialog',dialog=>dialog.accept());await page.locator('#terminal-close').click();await expect(page.locator('#terminal-state')).toHaveText('Terminal diakhiri');expect(f.commands.filter(c=>c.action==='terminal.close')).toHaveLength(1);expect(f.errors).toEqual([]);
+});
+test('does not hide a conversation when its Agent cannot confirm archive',async({page})=>{
+ const f=await setup(page,{archiveFailure:true});await page.locator('.project-card[data-project-id="poc"]').click();if(await page.locator('#menu').isVisible())await page.locator('#menu').click();page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Arsipkan',exact:true}).click();await expect(page.locator('#notice')).toContainText('Agent offline');expect([...f.sessions.values()].every(s=>!s.archived)).toBe(true);await expect(page.locator('#sessions .session-row')).toHaveCount(1);expect(f.errors).toEqual([]);
+});
+
+test('shows the locking session inside a blocked terminal and permits closing it without opening old AI chat',async({page})=>{
+ const f=await setup(page,{terminalBlocked:true});await page.locator('.project-card[data-project-id="poc"]').click();if(await page.locator('#menu').isVisible())await page.locator('#menu').click();await page.locator('#new-session').click();await page.locator('#tab-terminal').click();
+ await expect(page.locator('#terminal-blockers')).toContainText('terminal_open');const close=page.locator('#terminal-blockers').getByRole('button',{name:'Tutup sesi penghambat',exact:true});await expect(close).toBeVisible();page.once('dialog',dialog=>dialog.accept());await close.click();await expect(close).toBeDisabled();await page.locator('#terminal-retry').click();await expect(page.locator('#terminal-state')).toHaveText('Terhubung');await expect(page.locator('#terminal-blockers')).toBeEmpty();expect(f.commands.filter(c=>c.action==='close')).toHaveLength(1);expect(f.errors).toEqual([]);
 });

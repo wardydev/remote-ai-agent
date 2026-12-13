@@ -109,6 +109,24 @@ describe('Mini App native session boundaries',()=>{
     const f=await runtimeFixture();const second={...base(),action:'open'}as MiniCommand;await f.runtime.execute(second);await f.runtime.execute({...f.command('terminal.open'),sessionId:second.sessionId});
     await expect(f.runtime.parkForAuth()).rejects.toThrow('AUTH_TERMINAL_OPEN');expect(f.close).not.toHaveBeenCalled();
   });
+  it('opens the project terminal despite a failed saved AI thread without replacing its history',async()=>{
+    const f=await runtimeFixture();await f.runtime.parkForAuth();f.call.mockImplementation(async(method:string)=>{if(method==='thread/resume')throw new CodexRpcError(method,-32000,'POLICY_OR_PERMISSION');return {thread:{id:'thread-1'}};});
+    await f.runtime.execute(f.command('open'));expect(events(f.runtime.packets()).some(e=>e.kind==='error'&&e.data.diagnostic?.method==='thread/resume')).toBe(true);
+    const count=f.call.mock.calls.filter(([method])=>method==='thread/resume').length;await f.runtime.execute(f.command('open',{surface:'terminal'}));await f.runtime.execute(f.command('terminal.open'));
+    expect(f.call.mock.calls.filter(([method])=>method==='thread/resume')).toHaveLength(count);expect(f.call).toHaveBeenCalledWith('process/spawn',expect.anything());expect(f.records.get('mini:'+f.open.sessionId).threadId).toBe('thread-1');
+    await f.runtime.execute(f.command('terminal.close'));f.call.mockImplementation(async(method:string)=>method==='turn/start'?{turn:{id:'next-turn'}}:{thread:{id:'thread-1'}});await f.runtime.execute(f.command('turn',{mode:'discuss',text:'resume now'}));expect(f.call.mock.calls.filter(([method])=>method==='thread/resume')).toHaveLength(count+1);
+  });
+  it('reports the exact blocking session and closes its terminal without an attached browser channel',async()=>{
+    const f=await runtimeFixture();await f.runtime.execute(f.command('terminal.open'));const second={...base(),action:'open',surface:'terminal'}as MiniCommand;await f.runtime.execute(second);await f.runtime.execute({...second,id:randomUUID(),action:'terminal.open'});
+    const error=events(f.runtime.packets()).find(e=>e.kind==='error'&&e.data.code==='WORKSPACE_IN_USE');expect(error.data.blockers).toEqual([{sessionId:f.open.sessionId,projectId:'demo',status:'terminal_open'}]);
+    await f.runtime.execute(f.command('terminal.close'));await f.runtime.execute({...second,id:randomUUID(),action:'terminal.open'});expect(f.call.mock.calls.filter(([method])=>method==='process/spawn')).toHaveLength(2);
+    await f.runtime.execute({...second,id:randomUUID(),action:'terminal.close'});await f.runtime.execute({...second,id:randomUUID(),action:'terminal.close'});expect(f.call.mock.calls.filter(([method])=>method==='process/kill')).toHaveLength(2);
+  });
+  it('archives only after native process closure is verified and preserves thread and journal for restore',async()=>{
+    const f=await runtimeFixture();await f.runtime.execute(f.command('archive'));expect(f.close).toHaveBeenCalledTimes(1);expect(f.records.get('mini:'+f.open.sessionId)).toMatchObject({status:'archived',threadId:'thread-1'});expect(f.runtime.busy()).toBe(false);
+    await f.runtime.execute(f.command('open'));expect(f.call).toHaveBeenCalledWith('thread/resume',expect.objectContaining({threadId:'thread-1'}));
+    const other=await runtimeFixture();other.close.mockRejectedValueOnce(new Error('PROCESS_CLEANUP_UNVERIFIED'));const command=other.command('archive');await other.runtime.execute(command);expect(other.records.get('mini:'+other.open.sessionId).status).not.toBe('archived');expect(events(other.runtime.packets()).some(e=>e.kind==='error'&&e.data.commandId===command.id)).toBe(true);
+  });
   it('keeps discussion available during terminal activity and allows approved coding after the terminal is ended',async()=>{
     const f=await runtimeFixture(),binding={sessionId:f.open.sessionId,connectionId:randomUUID(),projectId:'demo',actorId:owner,expiresAt:Date.now()+30000};
     await f.runtime.terminal({...binding,action:'attach'});await f.runtime.execute(f.command('turn',{text:'Jelaskan file tanpa perubahan',mode:'discuss'}));
@@ -258,24 +276,39 @@ describe('Git reviews use real repository state',()=>{
 
 class MemoryMiniStore implements MiniStore {
   rows=new Map<string,MiniSession>();commands=new Map<string,{fingerprint:string;status:string}>();
+  async metadata(id:string,patch:{title?:string;archived?:boolean}){Object.assign(this.rows.get(id)!,patch);}
   async sessions(){return[...this.rows.values()];}async session(id:string){return this.rows.get(id);}async create(id:string,projectId:string,agentId?:string){this.rows.set(id,{id,projectId,agentId,createdAt:Date.now(),updatedAt:Date.now(),cursor:0});}
   async command(command:MiniCommand){const fingerprint=JSON.stringify(command),old=this.commands.get(command.id);if(old&&old.fingerprint!==fingerprint)throw new Error('COMMAND_ID_CONFLICT');if(!old)this.commands.set(command.id,{fingerprint,status:'dispatching'});return{fresh:!old,status:old?.status??'dispatching'};}
   async commandStatus(id:string,status:string){this.commands.get(id)!.status=status;}
   async packet(){return 0;}async packets(){return[];}async event(){return[];}
 }
 describe('Mini App HTTP bridge',()=>{
-  async function fixture(){const store=new MemoryMiniStore(),registry=new AgentRegistry(),send=vi.fn(()=>true);registry.observe('rdp-01',{hostname:'test',platform:'win32',release:'test',uptimeSeconds:0,totalMemoryBytes:1,freeMemoryBytes:1});registry.setCapabilities('rdp-01',['mini.remote']);
+  async function fixture(){const store=new MemoryMiniStore(),registry=new AgentRegistry(),send=vi.fn(()=>true);registry.observe('rdp-01',{hostname:'test',platform:'win32',release:'test',uptimeSeconds:0,totalMemoryBytes:1,freeMemoryBytes:1});registry.setCapabilities('rdp-01',['mini.remote','mini.sessions']);
     const config=controllerConfigSchema.parse({AGENT_ID:'rdp-01',AGENT_TOKEN:'a'.repeat(48),TELEGRAM_OWNER_ID:owner,MINI_APP_URL:'https://mini.example.test/mini-app',TELEGRAM_BOT_TOKEN:bot});
     const {app}=createController(config);
     installMiniApp(app,config,store,{scripts:async()=>({projects:[{id:'demo',name:'Demo'}]})}as unknown as TaskStore,registry,send);cleanup.push(()=>app.close());
-    const headers={origin:'https://mini.example.test'},auth=await app.inject({method:'POST',url:'/mini-api/auth',headers,payload:{initData:signed()}});return{app,store,send,headers:{...headers,authorization:'Bearer '+auth.json().token}};
+    const headers={origin:'https://mini.example.test'},auth=await app.inject({method:'POST',url:'/mini-api/auth',headers,payload:{initData:signed()}});return{app,store,send,registry,headers:{...headers,authorization:'Bearer '+auth.json().token}};
   }
   it('protects reads, rejects unauthorized origins and scopes state to the owner',async()=>{
     const f=await fixture();expect((await f.app.inject('/mini-api/state')).statusCode).toBe(401);expect((await f.app.inject({url:'/mini-api/state',headers:{...f.headers,origin:'https://evil.test'}})).statusCode).toBe(403);const response=await f.app.inject({url:'/mini-api/state',headers:f.headers});expect(response.statusCode).toBe(200);expect(response.json().online).toBe(true);expect(JSON.stringify(response.json())).not.toContain(bot);
   });
+  it('reports an upgrade requirement instead of sending new actions to legacy Agents',async()=>{
+    const f=await fixture();f.registry.setCapabilities('rdp-01',['mini.remote']);const {actorId,...command}={...base(),action:'open',surface:'terminal'};
+    const response=await f.app.inject({method:'POST',url:'/mini-api/command',headers:f.headers,payload:command});expect(response.statusCode).toBe(409);expect(response.json().code).toBe('AGENT_UPGRADE_OR_CONNECTION_REQUIRED');expect(f.send).not.toHaveBeenCalled();
+  });
+  it('validates session naming and restore, rejects direct archive spoofing and keeps offline archive visible',async()=>{
+    const f=await fixture(),id=randomUUID();await f.store.create(id,'demo','rdp-01');const url='/mini-api/sessions/'+id;
+    expect((await f.app.inject({method:'POST',url,headers:{origin:'https://mini.example.test'},payload:{title:'x'}})).statusCode).toBe(401);
+    expect((await f.app.inject({method:'POST',url,headers:f.headers,payload:{title:'  Investigation  '}})).statusCode).toBe(200);expect((await f.store.session(id))?.title).toBe('Investigation');
+    expect((await f.app.inject({method:'POST',url,headers:f.headers,payload:{title:' '}})).statusCode).toBe(400);expect((await f.app.inject({method:'POST',url,headers:f.headers,payload:{title:'x'.repeat(121)}})).statusCode).toBe(400);
+    expect((await f.app.inject({method:'POST',url,headers:f.headers,payload:{archived:true}})).statusCode).toBe(400);
+    f.send.mockReturnValueOnce(false);const {actorId,...command}={...base(),sessionId:id,action:'archive'};expect((await f.app.inject({method:'POST',url:'/mini-api/command',headers:f.headers,payload:command})).statusCode).toBe(409);expect((await f.store.session(id))?.archived).not.toBe(true);
+    await f.store.metadata(id,{archived:true});expect((await f.app.inject({method:'POST',url:'/mini-api/command',headers:f.headers,payload:{...command,id:randomUUID(),action:'open'}})).statusCode).toBe(409);
+    expect((await f.app.inject({method:'POST',url,headers:f.headers,payload:{restore:true}})).statusCode).toBe(200);expect((await f.store.session(id))?.archived).toBe(false);
+  });
   it('binds the same project ID on two Agents to different sessions and rejects packet spoofing',async()=>{
     const store=new MemoryMiniStore();store.create=async(id,projectId,agentId)=>{store.rows.set(id,{id,projectId,agentId,createdAt:0,updatedAt:0,cursor:0});};
-    const registry=new AgentRegistry(),metrics={hostname:'test',platform:'linux',release:'test',uptimeSeconds:0,totalMemoryBytes:1,freeMemoryBytes:1};for(const id of ['rdp-01','vps-01']){registry.observe(id,metrics);registry.setCapabilities(id,['mini.remote','mini.terminal']);}
+    const registry=new AgentRegistry(),metrics={hostname:'test',platform:'linux',release:'test',uptimeSeconds:0,totalMemoryBytes:1,freeMemoryBytes:1};for(const id of ['rdp-01','vps-01']){registry.observe(id,metrics);registry.setCapabilities(id,['mini.remote','mini.sessions','mini.terminal']);}
     const config=controllerConfigSchema.parse({AGENT_ID:'rdp-01',AGENT_TOKEN:'a'.repeat(48),AGENT_CREDENTIALS:JSON.stringify({'vps-01':'b'.repeat(48)}),TELEGRAM_OWNER_ID:owner,TELEGRAM_BOT_TOKEN:bot,MINI_APP_URL:'https://mini.example.test/mini-app'});
     const {app}=createController(config),send=vi.fn((_id:string,_event:object)=>true);cleanup.push(()=>app.close());const bridge=installMiniApp(app,config,store,{scripts:async()=>({projects:[{id:'demo',name:'Demo'}]})}as unknown as TaskStore,registry,send);
     const origin={origin:'https://mini.example.test'},auth=await app.inject({method:'POST',url:'/mini-api/auth',headers:origin,payload:{initData:signed()}}),headers={...origin,authorization:'Bearer '+auth.json().token};

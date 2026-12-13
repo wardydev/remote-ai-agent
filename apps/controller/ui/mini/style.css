@@ -16,3 +16,8 @@ body.terminal-mode{overscroll-behavior:none;overflow:hidden}.terminal-mode .shel
 #workspace-dialog .dialog-heading{position:sticky;top:0;z-index:2;background:#192426;padding:12px 0}#workspace-result{padding-top:14px;line-height:1.6}
 
 #workspace-result{overflow-wrap:anywhere}#workspace-result>.primary{margin-top:12px;min-height:44px}#workspace-dialog .dialog-heading h2{margin:0}#workspace-dialog .dialog-content{padding-top:16px}
+
+.shell{padding-top:max(env(safe-area-inset-top,0px),var(--tg-inset-top,0px));padding-bottom:max(env(safe-area-inset-bottom,0px),var(--tg-inset-bottom,0px));padding-left:max(env(safe-area-inset-left,0px),var(--tg-inset-left,0px));padding-right:max(env(safe-area-inset-right,0px),var(--tg-inset-right,0px));box-sizing:border-box}.session-row{border-bottom:1px solid var(--line)}.session-row .session-button{margin-bottom:0}.session-actions{display:flex;flex-wrap:wrap;gap:6px}.session-actions button{font-size:12px;padding:8px}.activity-card .button-row{padding:12px}.activity-card>button{margin:12px}@media(max-width:600px){.rail{top:max(env(safe-area-inset-top,0px),var(--tg-inset-top,0px));height:calc(var(--app-height,100dvh) - max(env(safe-area-inset-top,0px),var(--tg-inset-top,0px)) - max(env(safe-area-inset-bottom,0px),var(--tg-inset-bottom,0px)))}}
+
+.terminal-blockers:empty{display:none}.terminal-blockers{padding:8px;border:1px solid #8f9d52;border-radius:8px;max-height:30vh;overflow:auto;font-size:13px}.terminal-blockers .button-row{margin:6px 0}
+.terminal-connection{position:static;flex-shrink:0;max-width:none;margin:8px 0}.terminal-blockers{flex-shrink:0;position:relative;z-index:4}

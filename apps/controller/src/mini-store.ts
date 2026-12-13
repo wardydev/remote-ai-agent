@@ -1,8 +1,10 @@
 import { createCipheriv,createDecipheriv,randomBytes,createHash } from 'node:crypto';
 import type { Pool,RowDataPacket } from 'mysql2/promise';
 import type { MiniPacket,MiniCommand } from '@remote/protocol';
-export type MiniSession={id:string;projectId:string;agentId?:string;createdAt:number;updatedAt:number;cursor:number};
+export type MiniSession={id:string;projectId:string;agentId?:string;createdAt:number;updatedAt:number;cursor:number;title?:string;archived?:boolean};
 export interface MiniStore {
+  archiveReceipt?(sessionId:string,commandId:string):Promise<void>;
+  metadata?(id:string,patch:{title?:string;archived?:boolean}):Promise<void>;
   sessions():Promise<MiniSession[]>;
   session(id:string):Promise<MiniSession|undefined>;
   create(id:string,projectId:string,agentId?:string):Promise<void>;
@@ -21,10 +23,21 @@ export class MiniCipher {
 export class MySqlMiniStore implements MiniStore {
   readonly cipher:MiniCipher;
   constructor(readonly pool:Pool,private readonly actor:string,private readonly agent:string,key:string){this.cipher=new MiniCipher(key);}
-  async sessions():Promise<MiniSession[]>{const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_mini_sessions WHERE actor_id=? ORDER BY updated_at DESC LIMIT 80',[this.actor]);return rows.map(row=>this.decode(row));}
-  private decode(row:RowDataPacket):MiniSession{return{id:row.id,projectId:row.project_id,agentId:row.agent_id,createdAt:Number(row.created_at),updatedAt:Number(row.updated_at),cursor:Number(row.cursor_sequence)};}
+  async sessions():Promise<MiniSession[]>{const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_mini_sessions WHERE actor_id=? ORDER BY archived ASC,updated_at DESC LIMIT 500',[this.actor]);return rows.map(row=>this.decode(row));}
+  private decode(row:RowDataPacket):MiniSession{return{id:row.id,projectId:row.project_id,agentId:row.agent_id,createdAt:Number(row.created_at),updatedAt:Number(row.updated_at),cursor:Number(row.cursor_sequence),title:row.title??undefined,archived:!!row.archived};}
   async session(id:string):Promise<MiniSession|undefined>{const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_mini_sessions WHERE id=? AND actor_id=?',[id,this.actor]);return rows[0]?this.decode(rows[0]):undefined;}
-  async create(id:string,projectId:string,agentId=this.agent):Promise<void>{if((await this.sessions()).length>=80)throw new Error('SESSION_LIMIT');await this.pool.execute('INSERT INTO raa_mini_sessions(id,actor_id,agent_id,project_id,created_at,updated_at) VALUES(?,?,?,?,?,?)',[id,this.actor,agentId,projectId,Date.now(),Date.now()]);}
+  async create(id:string,projectId:string,agentId=this.agent):Promise<void>{if((await this.sessions()).filter(s=>!s.archived).length>=80)throw new Error('SESSION_LIMIT');await this.pool.execute('INSERT INTO raa_mini_sessions(id,actor_id,agent_id,project_id,created_at,updated_at) VALUES(?,?,?,?,?,?)',[id,this.actor,agentId,projectId,Date.now(),Date.now()]);}
+  async archiveReceipt(sessionId:string,commandId:string):Promise<void>{
+    const c=await this.pool.getConnection();try{await c.beginTransaction();
+      const [rows]=await c.execute<RowDataPacket[]>('SELECT c.status FROM raa_mini_commands c JOIN raa_mini_sessions s ON s.id=c.session_id WHERE c.id=? AND c.session_id=? AND c.action=? AND s.actor_id=? FOR UPDATE',[commandId,sessionId,'archive',this.actor]);
+      if(rows[0]&&rows[0].status!=='accepted'){await c.execute('UPDATE raa_mini_sessions SET archived=TRUE,updated_at=? WHERE id=? AND actor_id=?',[Date.now(),sessionId,this.actor]);await c.execute("UPDATE raa_mini_commands SET status='accepted' WHERE id=? AND session_id=?",[commandId,sessionId]);}
+      await c.commit();
+    }catch(error){await c.rollback();throw error;}finally{c.release();}
+  }
+  async metadata(id:string,patch:{title?:string;archived?:boolean}):Promise<void>{
+    if(patch.title!==undefined)await this.pool.execute('UPDATE raa_mini_sessions SET title=?,updated_at=? WHERE id=? AND actor_id=?',[patch.title,Date.now(),id,this.actor]);
+    if(patch.archived!==undefined)await this.pool.execute('UPDATE raa_mini_sessions SET archived=?,updated_at=? WHERE id=? AND actor_id=?',[patch.archived,Date.now(),id,this.actor]);
+  }
   async command(command:MiniCommand):Promise<{fresh:boolean;status:string}>{
     const fingerprint=createHash('sha256').update(JSON.stringify(command)).digest('hex');
     const [result]=await this.pool.execute<any>("INSERT IGNORE INTO raa_mini_commands(id,session_id,fingerprint,action,status,created_at) VALUES(?,?,?,?,'dispatching',?)",[command.id,command.sessionId,fingerprint,command.action,Date.now()]);

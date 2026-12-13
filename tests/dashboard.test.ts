@@ -52,6 +52,9 @@ describe('private dashboard API',()=>{
   const response=await f.app.inject({method:'POST',url,headers,payload});expect(response.statusCode).toBe(200);expect(response.json().actorId).toBe('123');
   const view=await f.app.inject({url:'/dashboard/api/codex/accounts',headers:{cookie}});expect(view.json().agents.map((a:any)=>a.agentId)).toEqual(['rdp-01','vps-01']);expect(view.headers['cache-control']).toContain('no-store');
   const single=await f.app.inject({method:'POST',url:'/dashboard/api/codex/auth',headers,payload:{id:randomUUID(),action:'switch',agentId:'vps-01',confirmed:true}});expect(single.json().error).toBe('CODEX_BUSY');
+  const specific=await f.app.inject({url:'/dashboard/api/codex/auth?agentId=vps-01',headers:{cookie}});expect(specific.statusCode).toBe(200);expect(specific.json().agentId).toBe('vps-01');
+  expect((await f.app.inject({url:'/dashboard/api/codex/auth?agentId=unknown',headers:{cookie}})).json().error).toBe('CODEX_AUTH_UNAVAILABLE');
+  const operationId=randomUUID();await f.app.inject({method:'POST',url:'/dashboard/api/codex/auth/'+operationId+'/cancel?agentId=vps-01',headers,payload:{}});expect(auth.cancel).toHaveBeenCalledWith('vps-01','123',operationId);
   expect((await f.app.inject({method:'POST',url:url+'/'+payload.id+'/cancel',headers,payload:{}})).json().requested).toBe(true);
  });
  it('serves the UI and assets with a strict CSP and no embedded credentials',async()=>{
