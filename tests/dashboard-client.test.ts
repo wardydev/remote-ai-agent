@@ -85,6 +85,12 @@ describe('shared account dashboard controls',()=>{
   await f.nodes().find(n=>n.tagName==='BUTTON'&&n.textContent==='Ganti akun semua Agent')!.onclick!();expect(f.writes).toHaveLength(0);expect(f.doc.getElementById('panel').textContent).toContain('vps-01 → rdp-01');
   await f.nodes().find(n=>n.tagName==='BUTTON'&&n.textContent==='Ya, terapkan')!.onclick!();expect(f.writes).toHaveLength(1);expect(f.writes[0]!.body).toMatchObject({sourceAgentId:'vps-01',targetAgentIds:['rdp-01'],confirmed:true,mode:'switch'});
  });
+ it.each(['CACHE_READ_FAILED','CACHE_FORMAT_UNSUPPORTED','TRANSFER_TOO_LARGE','TRANSFER_CRYPTO_FAILED'])('offers sharing again after %s without suggesting the source login failed',async code=>{
+  const data=accounts();data.groups.push({id:'group',sourceAgentId:'rdp-01',sourceStatus:'failed',sourceCode:code,status:'failed',createdAt:Date.now(),targets:[{agentId:'vps-01',status:'cancelled'}]});
+  const f=await fixture(auth,data);f.navigate('codex');const text=f.doc.getElementById('main').textContent;expect(text).toContain('Operasi sumber:');expect(text).not.toContain('Login sumber:');
+  await f.nodes().find(n=>n.tagName==='BUTTON'&&n.textContent==='Terapkan akun sumber ke Agent yang gagal')!.onclick!();
+  await f.nodes().find(n=>n.tagName==='BUTTON'&&n.textContent==='Ya, terapkan')!.onclick!();expect(f.writes[0]!.body).toMatchObject({sourceAgentId:'rdp-01',targetAgentIds:['vps-01'],mode:'share'});
+ });
  it('shows one live source challenge, suppresses cancelled codes, and offers retry for partial results',async()=>{
   const data=accounts(),expiresAt=new Date(Date.now()+60000).toISOString();const group={id:'group',sourceAgentId:'vps-01',sourceOperationId:'source-op',sourceStarted:true,sourceStatus:'waiting_user',status:'waiting_user',createdAt:Date.now(),cancelRequested:false,targets:[{agentId:'rdp-01',status:'preparing'}]};data.groups.push(group);
   Object.assign(data.agents[1]!,{challenge:{operationId:'source-op',expiresAt,userCode:'123456',verificationUrl:'https://auth.openai.com/codex/device'}});

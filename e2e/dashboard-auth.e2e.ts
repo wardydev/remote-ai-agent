@@ -29,4 +29,6 @@ test('one dashboard authorization displays both Agents, applies one group and re
  Object.assign(accounts.groups[0],{status:'partial',sourceStatus:'succeeded',targets:[{agentId:'rdp-01',status:'failed',code:'TRANSFER_FAILED'}]});delete accounts.agents[1].challenge;
  await page.reload();await expect(page.getByText('Berhasil sebagian',{exact:true})).toBeVisible();await expect(page.getByLabel('Kode otorisasi akun bersama')).toHaveCount(0);
  await page.getByRole('button',{name:'Terapkan akun sumber ke Agent yang gagal',exact:true}).click();await page.getByRole('button',{name:'Ya, terapkan',exact:true}).click();await expect.poll(()=>requests.length).toBe(2);expect(requests[1]).toMatchObject({sourceAgentId:'vps-01',targetAgentIds:['rdp-01'],mode:'share'});
+ Object.assign(accounts.groups[0],{status:'failed',sourceStatus:'failed',sourceCode:'CACHE_FORMAT_UNSUPPORTED',targets:[{agentId:'rdp-01',status:'cancelled'}]});delete accounts.agents[1].challenge;
+ await page.reload();await expect(page.locator('.auth-card').first()).toContainText('Operasi sumber: Gagal');await expect(page.locator('.auth-card').first()).toContainText('Format kredensial tidak kompatibel');await expect(page.getByRole('button',{name:'Terapkan akun sumber ke Agent yang gagal',exact:true})).toBeEnabled();
 });

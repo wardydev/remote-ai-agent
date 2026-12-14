@@ -41,6 +41,14 @@ describe('dashboard shared account orchestration',()=>{
   const view=JSON.stringify(await f.coordinator.view());expect(view).not.toContain(bundle.data);expect(view).not.toContain('private-token');expect(JSON.stringify([...f.groups.values()])).not.toContain(bundle.data);
   f.operations.get(g.targets[0]!.operationId)!.status='succeeded';await f.coordinator.tick();expect(f.groups.get(g.id)?.status).toBe('succeeded');expect(f.send).toHaveBeenCalledWith('vps-01',expect.objectContaining({type:'codex.auth.transfer.release'}));f.usage.close();
  });
+ it('resumes delivery after Controller restart using the source resend and the existing operation IDs',async()=>{
+  const f=fixture(),g=await start(f);await ready(f,g);f.operations.get(g.sourceOperationId)!.status='succeeded';
+  const bundle=sealTransfer({groupId:g.id,sourceAgentId:'vps-01',targetAgentId:'rdp-01',sourceOperationId:g.sourceOperationId,operationId:g.targets[0]!.operationId,expiresAt:g.expiresAt},transferKeys().publicKey,{tokens:{id_token:'id',access_token:'access',refresh_token:'refresh',account_id:'account',oauth_provenance:{issuer:'https://auth.openai.com',client_id:'client'},login_owner_id:'owner'}},'identity');
+  await f.coordinator.bundle('vps-01',bundle);const restarted=new CodexAuthGroups(f.store,f.services,f.registry,'123',f.send);
+  await restarted.tick();expect(f.send).not.toHaveBeenCalled();await restarted.bundle('vps-01',bundle);await restarted.tick();
+  expect(f.send).toHaveBeenCalledWith('rdp-01',expect.objectContaining({type:'codex.auth.transfer.deliver',payload:bundle}));expect(f.operations.size).toBe(2);
+  f.operations.get(g.targets[0]!.operationId)!.status='succeeded';await restarted.tick();expect(f.groups.get(g.id)?.status).toBe('succeeded');expect(JSON.stringify([...f.groups.values()])).not.toContain(bundle.data);f.usage.close();
+ });
  it('keeps partial success and explicitly retries only the failed receiver using the current source account',async()=>{
   const f=fixture(),g=await start(f);await ready(f,g);f.operations.get(g.sourceOperationId)!.status='succeeded';f.operations.get(g.targets[0]!.operationId)!.status='failed';await f.coordinator.tick();expect(f.groups.get(g.id)?.status).toBe('partial');
   const retry=await f.coordinator.start(randomUUID(),'vps-01',['rdp-01'],true,'share');await f.coordinator.tick();await ready(f,retry);expect(f.operations.get(retry.sourceOperationId)?.command.action).toBe('share');f.usage.close();

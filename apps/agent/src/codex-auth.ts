@@ -145,7 +145,7 @@ export class CodexAuthCoordinator {
    if(status==='succeeded'&&command.transfer?.targets?.length){
     try{const cache=(this.options.cache??new CodexAuthCache()).read(),identity=transferIdentity(this.lastAccount);
      this.bundles=command.transfer.targets.map(target=>sealTransfer({groupId:command.transfer!.groupId,sourceAgentId:this.options.agentId!,targetAgentId:target.agentId,sourceOperationId:command.id,operationId:target.operationId,expiresAt:command.expiresAt},target.publicKey,cache,identity));
-    }catch{status='failed';code='TRANSFER_FAILED';this.bundles=[];}
+    }catch(error){status='failed';code=error instanceof AuthRpcError?error.code:'TRANSFER_FAILED';this.bundles=[];}
    }
    this.emit(command,status,code,before&&this.current.fingerprint?before!==this.current.fingerprint:undefined);
   }

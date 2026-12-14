@@ -21,7 +21,7 @@ Perilaku
 
 Persyaratan
 - Controller dan SEMUA Agent harus diperbarui. Agent baru mengiklankan codex.auth.transfer.
-- Controller memakai MySQL dengan migration 11. CODEX_AUTH_ENABLED=true tetap berlaku.
+- Controller memakai MySQL dengan migration 12. CODEX_AUTH_ENABLED=true tetap berlaku.
 - Tiap Agent harus efektif menggunakan konfigurasi tingkat atas Codex:
     cli_auth_credentials_store = "file"
   Edit config.toml milik pengguna OS yang menjalankan Agent, sebelum bagian [section].
@@ -116,7 +116,7 @@ Batas validasi dan penerimaan produksi
 
 Pembaruan perbaikan sesi diam
 - Perbarui dan build ulang Controller serta Agent Windows/VPS untuk kode perbaikan
-  parkir sesi dan penjelasan penghambat. Tidak ada migration tambahan; schema tetap 11.
+  parkir sesi dan penjelasan penghambat. Tidak ada migration tambahan untuk perbaikan parkir; versi saat ini memakai schema 12.
 - Restart hanya Controller dan Agent yang diperbarui memakai ENV_FILE lama. Akun,
   registry dan agent.sqlite tetap dipertahankan. Jangan menghapus jurnal untuk BUSY.
 - Setelah reconnect, Periksa akun pada kedua Agent. Buka percakapan lama, biarkan
@@ -125,3 +125,37 @@ Pembaruan perbaikan sesi diam
 - Pengujian lokal mencakup pergantian simulasi free ke plus dan thread/resume dengan
   proses baru untuk identitas vps-01 dan rdp-01. Penerimaan login/resume nyata lintas
   akun dan kestabilan refresh di mesin produksi tetap harus diverifikasi setelah deploy.
+
+Pembaruan kompatibilitas cache Codex (14 Desember 2026)
+- Cache Codex terbaru dapat menyertakan tokens.oauth_provenance (issuer/client_id)
+  dan tokens.login_owner_id. Agent menerima dan mempertahankan metadata tersebut,
+  termasuk null atau field yang tidak ada. Token wajib tetap diperiksa, API key dan
+  field yang tidak dikenal tetap ditolak. Jangan menghapus metadata dari auth.json.
+- Format metadata mengikuti sumber resmi Codex:
+  https://github.com/openai/codex/blob/main/codex-rs/login/src/token_data.rs
+- Perbarui Controller, Agent RDP dan Agent VPS menggunakan langkah update di atas.
+  Perbaikan ini tidak menambah migration; schema aplikasi tetap 12. Tetap gunakan
+  ENV_FILE, CODEX_HOME, pengguna OS dan direktori data lama saat restart.
+- CACHE_FORMAT_UNSUPPORTED berarti format cache ditolak; CACHE_READ_FAILED berarti
+  file tidak dapat dibaca; CACHE_WRITE_FAILED berarti penerima gagal menulis file;
+  TRANSFER_TOO_LARGE berarti paket terlalu besar; TRANSFER_CRYPTO_FAILED berarti
+  enkripsi/verifikasi gagal. Dashboard menampilkan Operasi sumber, karena kegagalan
+  ekspor tidak berarti akun sumber gagal login. Periksa akun aktual sebelum mencoba.
+- Setelah ketiganya restart dan kedua Agent online, muat ulang dashboard dan klik
+  Periksa akun untuk rdp-01 serta vps-01. Pastikan terminal Codex sudah diakhiri.
+- Untuk memakai akun RDP yang sudah benar: pilih Agent sumber login rdp-01, klik
+  Samakan akun aktif ke Agent lain, periksa rdp-01 -> vps-01 dan konfirmasi.
+  Tidak perlu login browser lagi. Operasi gagal lama tidak diulang otomatis.
+- Untuk akun baru: Ganti akun semua Agent, selesaikan satu otorisasi resmi OpenAI,
+  tunggu hasil berhasil pada sumber DAN penerima, lalu periksa kedua identitas.
+- Akun yang berhasil dipasang disimpan di auth.json Agent, sehingga restart setelah
+  operasi berhasil tidak memerlukan login lagi. Restart saat transfer masih berjalan
+  tetap memerlukan rekonsiliasi seperti bagian Batal, gangguan dan restart di atas.
+- Penerimaan produksi: periksa kedua akun, restart kedua Agent memakai konfigurasi
+  lama, lalu Periksa akun lagi dan buka Codex dari masing-masing Agent. Gunakan Uji
+  Codex untuk membuktikan permintaan model berhasil; tindakan ini memakai limit akun.
+- Pengujian otomatis memakai kredensial buatan: format lama/baru/null, transfer kedua
+  arah dalam mode switch/share, buka ulang jurnal SQLite dan cache setelah restart,
+  Controller restart saat pengiriman, rollback, serta kegagalan baca/tulis/format/
+  ukuran/enkripsi. Eksekusi Windows native dan akun OpenAI nyata harus diuji di mesin
+  Dad setelah deployment; tes lokal tidak membuktikan refresh serentak dua mesin.
