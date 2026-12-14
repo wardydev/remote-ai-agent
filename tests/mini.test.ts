@@ -45,6 +45,21 @@ async function runtimeFixture(authReady=()=>true){
   const command=(action:MiniCommand['action'],fields:object={})=>({...base(),sessionId:open.sessionId,action,...fields}as MiniCommand);
   return{runtime,command,call,answer,close,records,ledger,registry,dir,factory,notify:(method:string,params:any,id?:string|number)=>notify(method,params,id),open};
 }
+describe('Mini App delivery quarantine',()=>{
+  it('keeps unknown-session history across restart and allows healthy sessions to deliver',async()=>{
+    const f=await runtimeFixture(),old=f.open.sessionId,queued=structuredClone(f.records.get('mini:'+old).outbox),thread=f.records.get('mini:'+old).threadId;
+    expect(f.runtime.rejectDelivery({sessionId:old,sequence:999999,code:'UNKNOWN_SESSION'})).toBe(false);
+    expect(f.runtime.rejectDelivery({sessionId:old,sequence:queued[0].sequence,code:'UNKNOWN_SESSION'})).toBe(true);
+    expect(f.records.get('mini:'+old).outbox).toEqual(queued);expect(f.records.get('mini:'+old).threadId).toBe(thread);expect(f.runtime.packets().some(p=>p.sessionId===old)).toBe(false);
+    const healthy={...base(),action:'open' as const};await f.runtime.execute(healthy);expect(f.runtime.packets().some(p=>p.sessionId===healthy.sessionId)).toBe(true);
+    await f.runtime.close();const restarted=new MiniRuntime(f.registry,f.ledger,f.dir,undefined,true,()=>true,f.factory);cleanup.push(()=>restarted.close());
+    expect(restarted.packets().some(p=>p.sessionId===old)).toBe(false);expect(f.records.get('mini:'+old).threadId).toBe(thread);expect(f.records.get('mini:'+old).outbox.slice(0,queued.length)).toEqual(queued);
+    await restarted.execute({...f.open,id:randomUUID(),actorId:'999'});expect(f.records.get('mini:'+old).deliveryHold).toBeDefined();
+    await restarted.execute({...f.open,id:randomUUID(),projectId:'wrong'});expect(f.records.get('mini:'+old).deliveryHold).toBeDefined();
+    await restarted.execute(f.open);expect(f.records.get('mini:'+old).deliveryHold).toBeDefined();
+    await restarted.execute({...f.open,id:randomUUID()});expect(f.records.get('mini:'+old).deliveryHold).toBeUndefined();expect(restarted.packets().some(p=>p.sessionId===old)).toBe(true);expect(f.records.get('mini:'+old).threadId).toBe(thread);
+  });
+});
 describe('Mini App authentication and storage',()=>{
   it('validates Telegram signature, owner, expiry, future timestamps and duplicate fields',()=>{
     expect(verifyMiniInitData(signed(),bot,owner)).toBe(true);

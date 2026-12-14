@@ -1,7 +1,7 @@
 import {workspaceRequestSchema,workspaceResultSchema,workspaceProgressSchema} from './workspace.js';
 export * from './workspace.js';
 export * from './stream-sender.js';
-import { miniCommandSchema,miniPacketSchema,miniAckSchema,terminalRequestSchema,terminalFrameSchema } from './mini.js';
+import { miniCommandSchema,miniPacketSchema,miniAckSchema,miniRejectSchema,terminalRequestSchema,terminalFrameSchema } from './mini.js';
 export * from './mini.js';
 import{inspectionRequestSchema,inspectionResultSchema}from'./inspection.js';
 export * from './inspection.js';
@@ -76,7 +76,7 @@ export const agentEventSchema = z.discriminatedUnion('type', [z.object({...envel
   z.object({...envelope,type:z.literal('credential.result'),payload:credentialResultSchema}).strict(),
   z.object({ ...envelope, type: z.literal('agent.register'), payload: z.object({
     agentVersion: z.literal('0.1.0'), metrics: metricsSchema,
-    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry','codex.auth','codex.auth.transfer','code.workflow','service.testing','script.oneshot','project.inspect','mini.remote','mini.sessions','mini.terminal','workspace.manage'])).min(1).max(20),
+    capabilities: z.array(z.enum(['system.status', 'codex.usage', 'script.control','registry.write','script.telemetry','codex.auth','codex.auth.transfer','code.workflow','service.testing','script.oneshot','project.inspect','mini.remote','mini.sessions','mini.delivery-recovery','mini.terminal','workspace.manage'])).min(1).max(20),
   }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('agent.heartbeat'), payload: z.object({ metrics: metricsSchema }).strict() }).strict(),
   z.object({ ...envelope, type: z.literal('codex.usage.result'), payload: z.object({
@@ -93,7 +93,7 @@ export const agentEventSchema = z.discriminatedUnion('type', [z.object({...envel
   z.object({ ...envelope,type:z.literal('codex.auth.snapshot'),payload:z.object({state:codexAuthStateSchema,activeOperationId:z.string().uuid().optional(),notFound:z.array(z.string().uuid()).max(10)}).strict() }).strict(),
 ]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
-export const controllerEventSchema = z.discriminatedUnion('type', [z.object({...envelope,type:z.literal('workspace.request'),payload:workspaceRequestSchema}).strict(),z.object({...envelope,type:z.literal('mini.terminal.request'),payload:terminalRequestSchema}).strict(),z.object({...envelope,type:z.literal('mini.command'),payload:miniCommandSchema}).strict(),z.object({...envelope,type:z.literal('mini.ack'),payload:miniAckSchema}).strict(),z.object({...envelope,type:z.literal('inspection.request'),payload:inspectionRequestSchema}).strict(),z.object({...envelope,type:z.literal('credential.request'),payload:credentialRequestSchema}).strict(),z.object({
+export const controllerEventSchema = z.discriminatedUnion('type', [z.object({...envelope,type:z.literal('workspace.request'),payload:workspaceRequestSchema}).strict(),z.object({...envelope,type:z.literal('mini.terminal.request'),payload:terminalRequestSchema}).strict(),z.object({...envelope,type:z.literal('mini.command'),payload:miniCommandSchema}).strict(),z.object({...envelope,type:z.literal('mini.ack'),payload:miniAckSchema}).strict(),z.object({...envelope,type:z.literal('mini.reject'),payload:miniRejectSchema}).strict(),z.object({...envelope,type:z.literal('inspection.request'),payload:inspectionRequestSchema}).strict(),z.object({...envelope,type:z.literal('credential.request'),payload:credentialRequestSchema}).strict(),z.object({
   ...envelope,
   type: z.literal('agent.registered'),
   payload: z.object({ heartbeatMs: z.literal(15_000) }).strict(),

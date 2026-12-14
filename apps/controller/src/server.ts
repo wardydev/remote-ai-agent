@@ -1,4 +1,4 @@
-import {MiniFailureDiagnostics} from './mini-diagnostics.js';
+import {MiniFailureDiagnostics,miniFailureCode} from './mini-diagnostics.js';
 import {WorkspaceService} from './workspace-service.js';
 import { installMiniApp } from './mini-app.js';
 import { MySqlMiniStore,type MiniStore } from './mini-store.js';
@@ -84,6 +84,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
       let registered = false;
       let durableEvents = Promise.resolve();
       let pendingEvents = 0;
+      const pendingMiniPackets=new Set<string>();
       let lastSeen = Date.now();
       const registrationTimeout = setTimeout(() => ws.close(1008, 'Registration timeout'), 10_000);
       registrationTimeout.unref();
@@ -140,8 +141,18 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
         if(event.type==='mini.terminal.frame'){mini?.terminal.frame(event.payload,agentId);return;}
         if(event.type==='mini.packet'){
           if(!mini||!registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('mini.remote')))return;
-          if(pendingEvents>=100){ws.close(1013,'Persistence backpressure');return;}pendingEvents++;
-          durableEvents=durableEvents.then(async()=>{if(!miniFailures.shouldAttempt(agentId,event.payload.sessionId))return;await mini.accept(event.payload,agentId);miniFailures.success(agentId,event.payload.sessionId);}).catch(error=>miniFailures.failure(agentId,event.payload.sessionId,error)).finally(()=>{pendingEvents--;});return;
+          const packet=event.payload,key=packet.sessionId+':'+packet.sequence;
+          // Duplicates/backoff must not consume the durable queue before its async drain.
+          if(pendingMiniPackets.has(key)||!miniFailures.shouldAttempt(agentId,packet.sessionId))return;
+          if(pendingEvents>=100){ws.close(1013,'Persistence backpressure');return;}pendingEvents++;pendingMiniPackets.add(key);
+          durableEvents=durableEvents.then(async()=>{
+            if(!miniFailures.shouldAttempt(agentId,packet.sessionId))return;
+            await mini.accept(packet,agentId);miniFailures.success(agentId,packet.sessionId);
+          }).catch(error=>{
+            miniFailures.failure(agentId,packet.sessionId,error);const code=miniFailureCode(error);
+            if(sockets.get(agentId)===ws&&(code==='UNKNOWN_SESSION'||code==='WORKSPACE_MISMATCH')&&registry.list().some(agent=>agent.id===agentId&&agent.capabilities?.includes('mini.delivery-recovery')))
+              send(agentId,{version:1,messageId:randomUUID(),agentId,timestamp:new Date().toISOString(),type:'mini.reject',payload:{sessionId:packet.sessionId,sequence:packet.sequence,code}});
+          }).finally(()=>{pendingEvents--;pendingMiniPackets.delete(key);});return;
         }
         if(event.type==='credential.result'){if(agentId===config.AGENT_ID)credentials?.result(event.payload);return;}
         if(event.type==='codex.auth.progress'||event.type==='codex.auth.snapshot'||event.type==='codex.auth.challenge'){

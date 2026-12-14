@@ -123,7 +123,7 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
   const assets=miniAssets();
   for(const [route,asset]of Object.entries(assets))app.get(route,async(_,reply)=>reply.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer').header('Content-Security-Policy',`default-src 'self'; script-src 'self' https://telegram.org https://cdn.jsdelivr.net; style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; connect-src 'self' ${[...origins,...[...origins].map(origin=>origin.replace(/^https:/,'wss:').replace(/^http:/,'ws:'))].join(' ')}; img-src 'self' blob:; frame-ancestors https://web.telegram.org https://*.telegram.org; base-uri 'none'; object-src 'none'`).type(asset.type).send(await readFile(asset.file,'utf8')));
   async function accept(packet:MiniPacket,agentId=config.AGENT_ID):Promise<void> {
-    const session=await store.session(packet.sessionId);if(!session||(session.agentId??config.AGENT_ID)!==agentId)throw new Error("WORKSPACE_MISMATCH");
+    const session=await store.session(packet.sessionId);if(!session)throw new Error("UNKNOWN_SESSION");if((session.agentId??config.AGENT_ID)!==agentId)throw new Error("WORKSPACE_MISMATCH");
     const cursor=await store.packet(packet);
     if(packet.part===packet.parts-1){
       const parts=await store.event(packet.sessionId,packet.eventId);

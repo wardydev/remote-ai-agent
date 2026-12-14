@@ -38,6 +38,7 @@
     "voice:inspect": "pnpm --filter @remote/protocol build && node --import tsx scripts/inspect-voice-task.ts",
     "setup:local": "node --experimental-strip-types scripts/setup-local.ts",
     "dummy:worker": "node fixtures/dummy-worker/worker.mjs",
+    "mini:inspect": "pnpm --filter @remote/protocol build && node --import tsx scripts/inspect-mini-session.ts",
     "mini:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/mini-check.ts",
     "mini:preview": "node --import tsx scripts/mini-preview.ts",
     "mini:menu": "node --import tsx scripts/mini-menu.ts",

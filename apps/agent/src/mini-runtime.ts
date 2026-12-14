@@ -4,7 +4,7 @@ import {workspaceTools,parseWorkspaceTool,workspaceMutation} from './workspace-t
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import type { MiniCommand, MiniPacket,TerminalRequest,TerminalFrame } from '@remote/protocol';
+import type { MiniCommand, MiniPacket,MiniReject,TerminalRequest,TerminalFrame } from '@remote/protocol';
 import type { ExecutionLedger } from './ledger.js';
 import type { ScriptRegistry } from './script-registry.js';
 import { MiniRpc, CodexRpcError, type NativeRpc } from './mini-rpc.js';
@@ -12,7 +12,7 @@ import { git, gitSnapshot, prepareGit, gitInstruction, type GitReview } from './
 import { NativeProcessInspector, sameProcess, descendants } from './processes.js';
 import type { ProcessIdentity } from './ledger.js';
 
-type Session = { id: string; projectId: string; cwd: string; actorId: string; threadId?: string; toolRevision?:number; process?:ProcessIdentity; sequence: number; outbox: MiniPacket[]; status: string; commands: Record<string,number> };
+type Session = { deliveryHold?:MiniReject; id: string; projectId: string; cwd: string; actorId: string; threadId?: string; toolRevision?:number; process?:ProcessIdentity; sequence: number; outbox: MiniPacket[]; status: string; commands: Record<string,number> };
 type Live = { rpc: NativeRpc; threadReady?:boolean; turnId?: string; busy: boolean; uncertain?:boolean; mode?:'discuss'|'code'; terminal: boolean; realtime?:boolean; terminalHistory?:Buffer; approvals: Map<string,{ id: string|number; method: string; expires: number; tool?:()=>Promise<void>; deny?:()=>void }>; review?: GitReview; executing?: GitReview; preparing?:{snapshot:string;text:string} };
 type TerminalMessage<T=TerminalFrame>=T extends TerminalFrame?Omit<T,'connectionId'|'sessionId'>:never;
 class WorkspaceBusy extends Error{constructor(readonly blockers:Array<{sessionId:string;projectId:string;status:string}>){super('WORKSPACE_IN_USE');}}
@@ -75,7 +75,7 @@ export class MiniRuntime {
     for(const [id,live]of this.live)for(const [approvalId,approval]of live.approvals)if(approval.expires<Date.now()){
       live.approvals.delete(approvalId);try{if(approval.deny)approval.deny();else live.rpc.answer(approval.id,{decision:'decline'});this.emit(this.sessions.get(id)!,'approval.resolved',{id:approvalId,accept:false,expired:true});}catch{/* transport interruption is reported separately */}
     }
-    return [...this.sessions.values()].flatMap(s=>s.outbox.slice(0,32)).slice(0,64);
+    return [...this.sessions.values()].filter(s=>!s.deliveryHold).flatMap(s=>s.outbox.slice(0,32)).slice(0,64);
   }
   /** Ephemeral ordered PTY channel. No keystroke/task/database journal or replay. */
   async terminal(request:TerminalRequest):Promise<void>{
@@ -118,6 +118,12 @@ export class MiniRuntime {
     }catch(error){const code=error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:'TERMINAL_UNAVAILABLE';if(error instanceof WorkspaceBusy)this.emit(session,'error',{code,blockers:error.blockers});send({type:'error',code});}
     finally{if(ownsAttach)this.attaching.delete(session.id);}
   }
+  /** Preserve all local packets and thread IDs; rejection is never a persistence ACK. */
+  rejectDelivery(rejection:MiniReject):boolean {
+    const session=this.sessions.get(rejection.sessionId);
+    if(!session||session.deliveryHold||!session.outbox.some(packet=>packet.sequence===rejection.sequence))return false;
+    session.deliveryHold={...rejection};this.save(session);return true;
+  }
   ack(id:string,sequence:number):void { const s=this.sessions.get(id);if(s&&sequence<=s.sequence){s.outbox=s.outbox.filter(packet=>packet.sequence>sequence);this.save(s);} }
   async execute(command:MiniCommand):Promise<void> {
     if(this.stopped||command.expiresAt<Date.now()||command.expiresAt>Date.now()+300000)return;
@@ -129,6 +135,8 @@ export class MiniRuntime {
       session={id:command.sessionId,projectId:command.projectId,cwd:project.path,actorId:command.actorId,sequence:0,outbox:[],status:'new',commands:{}};
       this.sessions.set(session.id,session);this.save(session);this.ledger.workflow('mini:index',[...this.sessions.keys()]);
     }
+    // Only a fresh, authenticated open with matching actor/project can release a hold.
+    if(session.deliveryHold&&command.action==='open'&&!session.commands[command.id]){session.deliveryHold=undefined;this.save(session);}
     // Persist BEFORE effects. Retransmission cannot replay a turn or keystrokes.
     if(session.commands[command.id])return;
     session.commands=Object.fromEntries(Object.entries(session.commands).filter(([,expiry])=>expiry>Date.now()));

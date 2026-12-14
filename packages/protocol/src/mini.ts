@@ -22,6 +22,8 @@ export type MiniCommand = z.infer<typeof miniCommandSchema>;
 // Chunking keeps UTF-8, diffs and terminal output below the existing WS limit.
 export const miniPacketSchema = z.object({ sessionId: z.string().uuid(), sequence: z.number().int().positive(), eventId: z.string().uuid(), part: z.number().int().min(0).max(255), parts: z.number().int().min(1).max(256), body: z.string().max(5600).regex(/^[A-Za-z0-9+/]*={0,2}$/) }).strict();
 export type MiniPacket = z.infer<typeof miniPacketSchema>;
+export const miniRejectSchema=z.object({sessionId:z.string().uuid(),sequence:z.number().int().positive(),code:z.enum(['UNKNOWN_SESSION','WORKSPACE_MISMATCH'])}).strict();
+export type MiniReject=z.infer<typeof miniRejectSchema>;
 export const miniAckSchema = z.object({ sessionId: z.string().uuid(), sequence: z.number().int().nonnegative() }).strict();
 
 const terminalBase={connectionId:z.string().uuid(),sessionId:z.string().uuid(),projectId:base.projectId,actorId:base.actorId,expiresAt:base.expiresAt};

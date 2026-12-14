@@ -68,3 +68,36 @@ Batas pengujian lokal
 - MySQL pengujian terpisah memverifikasi migration/metadata/ACK/restore/restart dan scope.
 - Pengujian tidak mengubah akun OpenAI produksi atau mengakses desktop Windows/VPS Dad.
   Keberhasilan provider resume/login serta tampilan Telegram fisik perlu uji di atas.
+
+Antrean sesi tidak dikenal / WORKSPACE_MISMATCH
+- Controller membedakan UNKNOWN_SESSION (UUID tidak ditemukan untuk pemilik aktif)
+  dari WORKSPACE_MISMATCH (UUID terikat Agent lain). Jangan memperbaikinya dengan
+  UPDATE agent_id atau menghapus agent.sqlite; thread berada pada mesin asalnya.
+- Paket duplikat dan sesi dalam masa backoff disaring sebelum masuk antrean durable,
+  sehingga duplikat tidak memicu putus 1013 hanya karena antrean penuh.
+- Agent baru mengiklankan mini.delivery-recovery. Controller mengirim mini.reject
+  hanya kepada Agent yang mendukungnya, hanya untuk dua penolakan sesi di atas.
+  Agent menyimpan deliveryHold secara persisten dan menghentikan pengiriman sesi itu.
+  Paket, threadId dan riwayat lokal tetap ada; tidak ada ACK palsu atau penghentian
+  proses pekerjaan otomatis. Sesi lain tetap dikirim. Error database sementara
+  tidak dianggap sebagai sesi hilang dan tetap mengikuti backoff/pengiriman ulang.
+- Perbarui Controller dahulu, kemudian build/restart kedua Agent memakai langkah
+  di dokumen ini. Agent baru tidak boleh dihubungkan ke Controller versi lama yang
+  belum mengenal capability baru. Tidak ada migration tambahan; schema tetap 12.
+- Setelah update, cari log Agent: Mini App delivery quarantined; local history retained.
+  UUID sesi yang ditolak akan tercatat tanpa isi percakapan atau token.
+- Untuk memeriksa jurnal lokal RDP secara baca saja:
+    cd C:\Users\Administrator\Downloads\remote-ai-agent
+    $env:ENV_FILE = (Resolve-Path .env.agent).Path
+    pnpm.cmd mini:inspect eab40990-1571-489a-9ae0-02897f535313
+  Untuk VPS gunakan ENV_FILE=.env.agent-vps pnpm mini:inspect UUID_SESI_VPS.
+- Pastikan Controller aktif memakai database, TELEGRAM_OWNER_ID dan ENV_FILE yang
+  dimaksud. Tabel kosong pada pemeriksaan manual belum membuktikan database PM2 sama.
+- Bila database asal tersedia, pulihkan binding asli dari backup yang sesuai;
+  jangan memindahkan sesi ke Agent lain. Buka sesi secara eksplisit dari Controller
+  yang binding-nya sudah benar untuk melepas hold. Perintah lama tidak diputar ulang.
+- Bila metadata Controller benar-benar tidak tersedia, buat percakapan baru pada
+  project DAN Agent yang benar untuk bekerja. Ini tidak memulihkan percakapan lama;
+  salinan lokal tetap dipertahankan untuk pemulihan terpisah.
+- Perbaikan antrean ini tidak membuktikan akun Codex setiap terminal sama. Periksa
+  /status pada proses baru, CODEX_HOME dan executable di terminal yang bermasalah.
