@@ -1,3 +1,4 @@
+import {MiniLogins} from '../apps/controller/src/mini-login.js';
 import {MySqlAuthGroupStore,type AuthGroup} from '../apps/controller/src/codex-auth-groups.js';
 import {transferKeys} from '../apps/agent/src/codex-auth-transfer.js';
 import {WorkspaceService} from '../apps/controller/src/workspace-service.js';
@@ -29,6 +30,7 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
   afterAll(async () => {
     if (!pool) return;
     try {
+      await pool.execute('DELETE FROM raa_mini_deletions WHERE agent_id=?',[agentId]);
       for(const id of groupIds)await pool.execute('DELETE FROM raa_codex_auth_groups WHERE id=?',[id]);
       await pool.execute('DELETE p FROM raa_mini_packets p JOIN raa_mini_sessions s ON s.id=p.session_id WHERE s.agent_id=?',[agentId]);
       await pool.execute('DELETE c FROM raa_mini_commands c JOIN raa_mini_sessions s ON s.id=c.session_id WHERE s.agent_id=?',[agentId]);
@@ -63,6 +65,23 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
     expect(await replacement.operation(id)).toMatchObject({agentId,status:'completed',result:{data:{projectId:'receipt-test'}}});
     expect((await replacement.begin(agentId,{action:'project.apply',reviewId},id)).status).toBe('completed');
     expect(await new WorkspaceService('999',()=>true,()=>false,pool).operation(id)).toBeUndefined();service.close();replacement.close();
+  });
+  it('retains private Mini App renewal sessions across Controller replacement and revokes logout',async()=>{
+    const owner=String(Date.now()).slice(-12),logins=new MiniLogins(owner,pool),token=await logins.issue();
+    try{const replacement=new MiniLogins(owner,pool);expect(await replacement.valid(token)).toBe(true);expect(await new MiniLogins('other-owner',pool).valid(token)).toBe(false);
+      const[rows]=await pool.execute('SELECT token_hash FROM raa_mini_logins WHERE actor_id=?',[owner]);expect(JSON.stringify(rows)).not.toContain(token);await replacement.revoke(token);expect(await logins.valid(token)).toBe(false);
+    }finally{await pool.execute('DELETE FROM raa_mini_logins WHERE actor_id=?',[owner]);}
+  });
+  it('transactionally deletes only confirmed session data, retains cleanup receipts across restart and refuses UUID reuse',async()=>{
+    const mini=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32)),id=randomUUID(),kept=randomUUID(),artifact=randomUUID();await mini.create(id,'poc');await mini.create(kept,'poc');
+    const command={id:randomUUID(),sessionId:id,projectId:'poc',actorId:actor,expiresAt:Date.now()+60000,action:'delete' as const,confirmed:true as const};await mini.command(command);await mini.beginDeletion((await mini.session(id))!,command.id);
+    await mini.packet({sessionId:id,sequence:1,eventId:randomUUID(),part:0,parts:1,body:Buffer.from('private-history').toString('base64')});await pool.execute('INSERT INTO raa_mini_artifacts VALUES(?,?,?,?,?,?,?)',[artifact,id,'a'.repeat(64),'preview.png','image/png',10,Date.now()+100000]);
+    await expect(new MySqlMiniStore(pool,'999',agentId,'ab'.repeat(32)).completeDeletion(command.id,5)).rejects.toThrow('DELETE_RECEIPT_MISMATCH');expect(await mini.session(id)).toBeDefined();
+    expect(await mini.completeDeletion(command.id,5)).toEqual([artifact]);expect(await mini.session(id)).toBeUndefined();expect(await mini.session(kept)).toBeDefined();
+    const restarted=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32));expect((await restarted.deletion(command.id))?.status).toBe('cleaning');expect(await restarted.completeDeletion(command.id,5)).toEqual([artifact]);await restarted.finishDeletion(command.id);
+    expect((await restarted.deletion(command.id))?.status).toBe('succeeded');expect(await restarted.completeDeletion(command.id,5)).toEqual([]);await expect(restarted.completeDeletion(command.id,6)).rejects.toThrow('DELETE_RECEIPT_MISMATCH');await expect(restarted.create(id,'poc')).rejects.toThrow('SESSION_DELETED');
+    for(const table of ['raa_mini_packets','raa_mini_commands','raa_mini_artifacts']){const[rows]=await pool.execute(`SELECT COUNT(*) AS n FROM ${table} WHERE session_id=?`,[id]);expect(Number((rows as any)[0].n)).toBe(0);}
+    const failed={...command,id:randomUUID(),sessionId:kept};await restarted.command(failed);await restarted.beginDeletion((await restarted.session(kept))!,failed.id);await restarted.failDeletion(failed.id);expect(await restarted.session(kept)).toBeDefined();expect(await restarted.deleting(kept)).toBeUndefined();
   });
   it('keeps sessions with identical project IDs bound to their own Agent',async()=>{
     const mini=new MySqlMiniStore(pool,actor,agentId,'ab'.repeat(32)),first=randomUUID(),second=randomUUID(),other=agentId+'-other';

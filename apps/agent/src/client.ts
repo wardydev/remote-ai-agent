@@ -35,10 +35,10 @@ export function startAgent(config: AgentConfig, options: {
   const testingEnabled = config.SERVICE_TESTING_ENABLED==='true'||(config.SERVICE_TESTING_ENABLED==='auto'&&config.SCRIPT_CONTROL_ENABLED==='true');
   const tasks = config.SCRIPT_CONTROL_ENABLED === 'true'
     ? new AgentTaskRuntime(path.resolve(config.AGENT_DATA_DIR!), path.resolve(config.SCRIPT_REGISTRY_FILE!), config.AGENT_TOKEN,config.CODEX_EXECUTABLE,{enabled:config.CODEX_AUTH_ENABLED==='true',agentId:config.AGENT_ID,quiesceUsage,codingEnabled:codingEnabled,testingEnabled:testingEnabled,oneShotEnabled}) : undefined;
-  if(tasks&&config.REMOTE_CODEX_ENABLED==='true')mini=new MiniRuntime(tasks.registry,tasks.ledger,path.resolve(config.AGENT_DATA_DIR!),config.CODEX_EXECUTABLE,config.REMOTE_TERMINAL_ENABLED==='true',()=>!tasks.auth?.blocksAnalysis());
+  if(tasks&&config.REMOTE_CODEX_ENABLED==='true')mini=new MiniRuntime(tasks.registry,tasks.ledger,config.REMOTE_TERMINAL_ENABLED==='true',()=>!tasks.auth?.busy());
   const workspaces=tasks&&config.WORKSPACE_MANAGEMENT_ENABLED==='true'?new WorkspaceManager(tasks.registry,tasks.ledger,tasks.vault,config.WORKSPACE_ROOT!,{cloudpanel:config.CLOUDPANEL_ENABLED==='true',clpctl:config.CLOUDPANEL_EXECUTABLE,allowedRoots:JSON.parse(config.WORKSPACE_ALLOWED_ROOTS)}):undefined;
   if(workspaces)workspaces.processes=new ManagedProcesses(tasks!.registry,tasks!.ledger,path.resolve(config.AGENT_DATA_DIR!));
-  if(mini){mini.maxLiveSessions=config.REMOTE_MAX_LIVE_SESSIONS;if(workspaces)mini.workspaces=workspaces;}
+  if(mini)mini.maxLiveSessions=config.REMOTE_MAX_LIVE_SESSIONS;
   const backendBridge=workspaces&&config.BACKEND_MCP_ENABLED!=='false'?startBackendBridge(tasks!.registry,workspaces,path.resolve(config.AGENT_DATA_DIR!),'1').catch(()=>{logger.warn('Backend MCP bridge unavailable; check Agent private storage and loopback access');return undefined;}):Promise.resolve(undefined);
   if(tasks)tasks.remoteBusy=()=>mini?.busy()??false;
   let stopped = false;
@@ -108,7 +108,7 @@ export function startAgent(config: AgentConfig, options: {
     function send(type: 'agent.register' | 'agent.heartbeat') {
       if (ws.readyState !== WebSocket.OPEN) return;
       const payload = type === 'agent.register'
-        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth','codex.auth.transfer']:[]),...(workspaces?['workspace.manage']:[]),...(mini?['mini.remote','mini.sessions','mini.delivery-recovery',...(config.REMOTE_TERMINAL_ENABLED==='true'?['mini.terminal']:[])]:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
+        ? { agentVersion: '0.1.0', metrics: readMetrics(), capabilities: ['system.status', ...(config.CODEX_USAGE_ENABLED === 'true' ? ['codex.usage'] : []), ...(tasks ? ['script.control','script.telemetry','project.inspect',...(config.REGISTRY_MANAGEMENT_ENABLED === 'true' ? ['registry.write'] : []),...(tasks.auth?['codex.auth','codex.auth.transfer']:[]),...(workspaces?['workspace.manage']:[]),...(mini?['mini.remote','mini.sessions','mini.delivery-recovery','mini.direct-terminal','mini.session-delete',...(config.REMOTE_TERMINAL_ENABLED==='true'?['mini.terminal']:[])]:[]),...(oneShotEnabled?['script.oneshot']:[]),...(codingEnabled?['code.workflow']:[]),...(testingEnabled?['service.testing']:[])] : [])] }
         : { metrics: readMetrics() };
       ws.send(JSON.stringify({ version: 1, messageId: randomUUID(), agentId: config.AGENT_ID,
         timestamp: new Date().toISOString(), type, payload }));

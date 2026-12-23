@@ -1,8 +1,16 @@
 import { createCipheriv,createDecipheriv,randomBytes,createHash } from 'node:crypto';
 import type { Pool,RowDataPacket } from 'mysql2/promise';
 import type { MiniPacket,MiniCommand } from '@remote/protocol';
-export type MiniSession={id:string;projectId:string;agentId?:string;createdAt:number;updatedAt:number;cursor:number;title?:string;archived?:boolean};
+export type MiniSession={id:string;projectId:string;agentId?:string;createdAt:number;updatedAt:number;cursor:number;terminalStatus?:string;title?:string;archived?:boolean};
+export type MiniDeletion={id:string;sessionId:string;agentId:string;projectId:string;status:'pending'|'cleaning'|'succeeded'|'failed';sequence:number;artifacts:string[]};
 export interface MiniStore {
+  terminalState?(id:string,status:string,sequence:number):Promise<void>;
+  deletion?(id:string):Promise<MiniDeletion|undefined>;
+  deleting?(sessionId:string):Promise<MiniDeletion|undefined>;
+  beginDeletion?(session:MiniSession,id:string):Promise<void>;
+  failDeletion?(id:string):Promise<void>;
+  completeDeletion?(id:string,sequence:number):Promise<string[]>;
+  finishDeletion?(id:string):Promise<void>;
   archiveReceipt?(sessionId:string,commandId:string):Promise<void>;
   metadata?(id:string,patch:{title?:string;archived?:boolean}):Promise<void>;
   sessions():Promise<MiniSession[]>;
@@ -23,10 +31,33 @@ export class MiniCipher {
 export class MySqlMiniStore implements MiniStore {
   readonly cipher:MiniCipher;
   constructor(readonly pool:Pool,private readonly actor:string,private readonly agent:string,key:string){this.cipher=new MiniCipher(key);}
+  async deletion(id:string):Promise<MiniDeletion|undefined>{const[rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_mini_deletions WHERE id=? AND actor_id=?',[id,this.actor]);const r=rows[0];return r?{id:r.id,sessionId:r.session_id,agentId:r.agent_id,projectId:r.project_id,status:r.status,sequence:Number(r.sequence),artifacts:JSON.parse(r.artifacts_json)}:undefined;}
+  async deleting(sessionId:string):Promise<MiniDeletion|undefined>{const[rows]=await this.pool.execute<RowDataPacket[]>("SELECT id FROM raa_mini_deletions WHERE session_id=? AND actor_id=? AND status<>'failed' ORDER BY created_at DESC LIMIT 1",[sessionId,this.actor]);return rows[0]?this.deletion(rows[0].id):undefined;}
+  async beginDeletion(session:MiniSession,id:string):Promise<void>{
+    const c=await this.pool.getConnection();try{await c.beginTransaction();const[rows]=await c.execute<RowDataPacket[]>('SELECT id FROM raa_mini_sessions WHERE id=? AND actor_id=? FOR UPDATE',[session.id,this.actor]);if(!rows[0])throw new Error('UNKNOWN_SESSION');
+      const[active]=await c.execute<RowDataPacket[]>("SELECT id FROM raa_mini_deletions WHERE session_id=? AND actor_id=? AND status<>'failed' LIMIT 1",[session.id,this.actor]);if(active[0]&&active[0].id!==id)throw new Error('SESSION_DELETE_PENDING');
+      await c.execute('INSERT IGNORE INTO raa_mini_deletions VALUES(?,?,?,?,?,?,?,?,?,?)',[id,session.id,this.actor,session.agentId??this.agent,session.projectId,'pending',0,'[]',Date.now(),Date.now()]);await c.commit();
+    }catch(error){await c.rollback();throw error;}finally{c.release();}
+  }
+  async failDeletion(id:string){await this.pool.execute("UPDATE raa_mini_deletions SET status='failed',updated_at=? WHERE id=? AND actor_id=? AND status='pending'",[Date.now(),id,this.actor]);}
+  async completeDeletion(id:string,sequence:number):Promise<string[]>{
+    const c=await this.pool.getConnection();try{await c.beginTransaction();const[rows]=await c.execute<RowDataPacket[]>('SELECT * FROM raa_mini_deletions WHERE id=? AND actor_id=? FOR UPDATE',[id,this.actor]);const row=rows[0];if(!row||row.status==='failed')throw new Error('DELETE_RECEIPT_MISMATCH');
+      if(row.status==='pending'){
+        const[commands]=await c.execute<RowDataPacket[]>("SELECT c.id FROM raa_mini_commands c JOIN raa_mini_sessions s ON s.id=c.session_id WHERE c.id=? AND c.session_id=? AND c.action='delete' AND s.actor_id=? AND s.agent_id=? FOR UPDATE",[id,row.session_id,this.actor,row.agent_id]);if(!commands[0])throw new Error('DELETE_RECEIPT_MISMATCH');
+        const[artifacts]=await c.execute<RowDataPacket[]>('SELECT id FROM raa_mini_artifacts WHERE session_id=?',[row.session_id]);row.artifacts_json=JSON.stringify(artifacts.map(r=>r.id));
+        for(const table of ['raa_mini_packets','raa_mini_commands','raa_mini_artifacts'])await c.execute(`DELETE FROM ${table} WHERE session_id=?`,[row.session_id]);
+        await c.execute('DELETE FROM raa_mini_sessions WHERE id=? AND actor_id=?',[row.session_id,this.actor]);
+        await c.execute("UPDATE raa_mini_deletions SET status='cleaning',sequence=?,artifacts_json=?,updated_at=? WHERE id=? AND actor_id=?",[sequence,row.artifacts_json,Date.now(),id,this.actor]);
+      }else if(Number(row.sequence)!==sequence)throw new Error('DELETE_RECEIPT_MISMATCH');
+      await c.commit();return JSON.parse(row.artifacts_json);
+    }catch(error){await c.rollback();throw error;}finally{c.release();}
+  }
+  async finishDeletion(id:string){await this.pool.execute("UPDATE raa_mini_deletions SET status='succeeded',artifacts_json='[]',updated_at=? WHERE id=? AND actor_id=? AND status='cleaning'",[Date.now(),id,this.actor]);}
+  async terminalState(id:string,status:string,sequence:number){if(!['terminal_ready','closed','archived','exited','interrupted'].includes(status))return;await this.pool.execute('UPDATE raa_mini_sessions SET terminal_status=?,terminal_sequence=? WHERE id=? AND actor_id=? AND terminal_sequence<?',[status,sequence,id,this.actor,sequence]);}
   async sessions():Promise<MiniSession[]>{const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_mini_sessions WHERE actor_id=? ORDER BY archived ASC,updated_at DESC LIMIT 500',[this.actor]);return rows.map(row=>this.decode(row));}
-  private decode(row:RowDataPacket):MiniSession{return{id:row.id,projectId:row.project_id,agentId:row.agent_id,createdAt:Number(row.created_at),updatedAt:Number(row.updated_at),cursor:Number(row.cursor_sequence),title:row.title??undefined,archived:!!row.archived};}
+  private decode(row:RowDataPacket):MiniSession{return{id:row.id,projectId:row.project_id,agentId:row.agent_id,createdAt:Number(row.created_at),updatedAt:Number(row.updated_at),cursor:Number(row.cursor_sequence),terminalStatus:row.terminal_status,title:row.title??undefined,archived:!!row.archived};}
   async session(id:string):Promise<MiniSession|undefined>{const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_mini_sessions WHERE id=? AND actor_id=?',[id,this.actor]);return rows[0]?this.decode(rows[0]):undefined;}
-  async create(id:string,projectId:string,agentId=this.agent):Promise<void>{if((await this.sessions()).filter(s=>!s.archived).length>=80)throw new Error('SESSION_LIMIT');await this.pool.execute('INSERT INTO raa_mini_sessions(id,actor_id,agent_id,project_id,created_at,updated_at) VALUES(?,?,?,?,?,?)',[id,this.actor,agentId,projectId,Date.now(),Date.now()]);}
+  async create(id:string,projectId:string,agentId=this.agent):Promise<void>{if(await this.deleting(id))throw new Error('SESSION_DELETED');if((await this.sessions()).filter(s=>!s.archived).length>=80)throw new Error('SESSION_LIMIT');await this.pool.execute('INSERT INTO raa_mini_sessions(id,actor_id,agent_id,project_id,created_at,updated_at) VALUES(?,?,?,?,?,?)',[id,this.actor,agentId,projectId,Date.now(),Date.now()]);}
   async archiveReceipt(sessionId:string,commandId:string):Promise<void>{
     const c=await this.pool.getConnection();try{await c.beginTransaction();
       const [rows]=await c.execute<RowDataPacket[]>('SELECT c.status FROM raa_mini_commands c JOIN raa_mini_sessions s ON s.id=c.session_id WHERE c.id=? AND c.session_id=? AND c.action=? AND s.actor_id=? FOR UPDATE',[commandId,sessionId,'archive',this.actor]);

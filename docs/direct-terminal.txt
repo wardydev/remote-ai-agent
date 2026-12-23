@@ -1,0 +1,138 @@
+MINI APP: TERMINAL LANGSUNG PADA AGENT
+
+Perilaku baru
+- Pilih proyek -> shell PTY langsung terbuka pada folder proyek di Agent tersebut.
+  Ketik codex untuk memakai Codex CLI. Tidak ada App Server per sesi, thread/resume,
+  prompt Kids, mode Diskusi/Coding, atau turn/start dari Mini App.
+- Shell memakai user OS Agent. Windows memakai Windows PowerShell dengan profil;
+  Linux/macOS memakai SHELL login (default /bin/bash jika SHELL tidak tersedia).
+  REMOTE_TERMINAL_SHELL dapat diisi path absolut shell pilihan, misalnya pwsh.exe.
+- PATH, toolchain, proxy, dan environment pengguna diwariskan. Credential service
+  Agent/Controller/Telegram/MySQL tidak diteruskan. CODEX_HOME mengikuti Agent atau
+  default home user/.codex; path relatif dibuat absolut sebelum pindah cwd proyek. TERM diisi xterm-256color jika kosong/dumb.
+- Tidak ada override sandbox, approval, model atau jaringan dari UI terminal. Codex
+  CLI tetap mengikuti konfigurasi pengguna, project, policy organisasi dan izin OS.
+  Ini tidak mengubah atau menonaktifkan sandbox Codex CLI secara otomatis.
+- Koneksi browser putus tidak mengulang input atau memulai shell baru. Reattach
+  melihat ring buffer output dalam RAM. Restart Agent menandai sesi interrupted;
+  proses lama diverifikasi/ditutup sebelum membuka shell baru, tanpa replay command.
+- Akhiri menutup shell dan proses turunannya setelah verifikasi identitas PID/birth/
+  executable. Tidak ada taskkill /IM atau kill seluruh Node/Codex. Proses yang tidak
+  bisa dipastikan berhenti tetap ditandai recovery required.
+- Dashboard switch/share akun tetap ada. Akhiri terminal Codex aktif terlebih dahulu;
+  auth diblokir selama terminal masih hidup. Setelah penerapan berhasil, buka terminal
+  baru dan jalankan codex; account/read dashboard dan CLI harus memakai CODEX_HOME sama.
+- Pengelolaan proyek/site, backend/environment forms, dan bridge MCP CLI dipertahankan.
+  Dashboard workflow Investigasi/Coding terpisah tetap mengikuti kebijakannya sendiri;
+  kebijakan tersebut tidak dipasang pada terminal ini.
+
+Pembersihan dan riwayat
+- Jalur AI Chat, approval/diff/Git otomatis Chat, dynamic workspace Chat tools, dan
+  pemanggilan process/spawn melalui Codex App Server telah dihapus dari Mini App.
+  Permintaan client lama ke action Chat/Git ditolak AI_CHAT_REMOVED sebelum dispatch.
+- Build menghapus hanya output dist lama mini-rpc, mini-git, workspace-tools dan
+  codex-rpc-errors. Jangan menghapus seluruh folder data atau config Codex.
+- mini:check dan workspace:check kini memeriksa PTY langsung, tanpa model/login.
+- Riwayat chat lama tetap di MySQL/jurnal lokal, dan thread Codex lama tetap ada.
+  Tombol Arsip chat lama hanya membaca pesan tersimpan; tidak menjalankan model.
+  Riwayat ini tidak otomatis dimasukkan ke percakapan CLI baru. Gunakan codex resume
+  sendiri jika thread lokal tersedia dan ingin melanjutkannya.
+- Saat update, hentikan Agent lama secara normal supaya App Server miliknya ditutup.
+  Sesi dengan identitas proses lama direkonsiliasi secara terverifikasi saat dibuka.
+  Service aplikasi proyek dan service login akun yang masih digunakan dipertahankan.
+
+Dependency / pemasangan
+- node-pty 1.1.0 menyediakan PTY lokal dan ConPTY Windows. Linux perlu build native:
+  pastikan python3, make dan compiler C++ tersedia sebelum pnpm install.
+  Debian/Ubuntu: apt-get install -y python3 make g++
+- pnpm.onlyBuiltDependencies mengizinkan build node-pty. Jangan menggunakan
+  --ignore-scripts pada pemasangan ini. Jika build diblokir, pnpm rebuild node-pty.
+- Windows memakai ConPTY dan harus lulus mini:check pada Windows/RDP sebenarnya.
+  Jika prebuilt tidak dapat dipakai, dibutuhkan Python dan Visual Studio C++ Build
+  Tools/Windows SDK. Ikuti error instalasi; jangan lanjut bila build/check gagal.
+- pnpm build dan mini:check menjalankan terminal:prepare, yang memulihkan executable
+  bit hanya pada spawn-helper milik node-pty di POSIX bila arsip kehilangan mode.
+- Controller baru harus dipasang sebelum Agent baru (capability mini.direct-terminal).
+  UI menolak membuka terminal lewat Agent lama agar tidak memakai App Server kembali.
+  Pembaruan login/penghapusan sesi memakai schema MySQL 13; jalankan db:migrate.
+
+Urutan update VPS (Controller dan Agent di repo sama)
+1. Akhiri terminal dan tugas aktif. Hentikan Agent Windows memakai startup yang biasa.
+2. VPS:
+   cd /home/akunbox-arkad/htdocs/arkad.akunbox.cloud
+   pm2 stop remote-ai-controller arkad-agent-vps
+   git pull --ff-only
+   pnpm install --frozen-lockfile
+   pnpm build
+   ENV_FILE=.env.agent-vps pnpm mini:check
+   ENV_FILE=.env pnpm db:migrate
+   ENV_FILE=.env pnpm db:verify
+3. Jika semua berhasil, restart Controller dahulu:
+   ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env pm2 restart remote-ai-controller --update-env
+   ENV_FILE=/home/akunbox-arkad/htdocs/arkad.akunbox.cloud/.env.agent-vps pm2 restart arkad-agent-vps --update-env
+   pm2 save
+4. PowerShell RDP setelah Agent lama berhenti:
+   cd C:\Users\Administrator\Downloads\remote-ai-agent
+   git pull --ff-only
+   pnpm.cmd install --frozen-lockfile
+   pnpm.cmd build
+   $env:ENV_FILE = (Resolve-Path .env.agent).Path
+   pnpm.cmd mini:check
+   Jalankan kembali startup lama. Untuk foreground satu instance:
+   pnpm.cmd --filter @remote/agent start
+5. Tetap gunakan .env, user OS, CODEX_HOME, AGENT_DATA_DIR dan registry sebelumnya.
+   REMOTE_CODEX_ENABLED=true dan REMOTE_TERMINAL_ENABLED=true tetap digunakan.
+   Tutup/buka Mini App supaya JavaScript terminal baru digunakan.
+
+Validasi produksi / batas pengujian
+- Test lokal meliputi PTY nyata, Node, PHP bila terpasang, edit/syntax check, HTTP,
+  resize, child-process cleanup, account cache sesudah penggantian/restart shell,
+  pengikatan actor/project, reconnect, input tanpa replay, auth blocker, archive,
+  legacy history, quarantine serta UI desktop/mobile dan safe-area Telegram.
+- Login/otorisasi OpenAI pada tes memakai fixture. Uji provider, refresh akun bersama,
+  CLI model nyata, Windows ConPTY dan Linux VPS tetap harus diterima di mesin Dad.
+- Bandingkan terminal lokal RDP dan Mini App pada folder yang sama:
+  whoami; Get-Location; Get-Command codex; codex --version
+  Di Codex: /status dan /debug-config. Cocokkan akun, model, permissions, CODEX_HOME.
+- Uji script dan pengujian proyek yang sama, lalu jaringan/install dependency yang
+  memang dibutuhkan proyek. Jangan menganggap tersambung berarti semua tes lulus.
+- Akhiri kedua terminal, samakan akun lewat dashboard, buka proses Codex baru, lalu
+  verifikasi email/model/status pada masing-masing Agent sebelum melanjutkan kerja.
+
+Pemulihan koneksi / perintah Telegram / hapus sesi (schema 13)
+- Modal login tidak lagi ditampilkan dalam alur Telegram. Login pertama memverifikasi
+  signed initData Telegram milik owner. Sesi berikutnya dapat diperbarui otomatis
+  memakai cookie opaque HttpOnly/Secure/SameSite=None/Partitioned; hanya hash cookie
+  disimpan di raa_mini_logins. Cookie berlaku maksimum tujuh hari dan dicabut saat
+  Keluar. Bearer akses tetap satu jam dan hanya berada di RAM browser.
+- Online/pageshow/visibility wake memperbarui akses dan menyambungkan terminal lagi;
+  ketikan/perintah dengan hasil belum pasti tidak diulang. POST yang ditolak middleware
+  dengan 401 dapat dicoba satu kali setelah renewal; kegagalan jaringan bukan izin
+  mengulang mutasi. Jika cookie sudah kedaluwarsa atau browser menolak penyimpanannya,
+  tampil instruksi inline Kembali ke Telegram -> /projects, tanpa meminta password.
+- Preview browser dengan password tetap tersedia hanya melalui ?preview=1 untuk
+  operator pengembangan yang mengaktifkan MINI_APP_PREVIEW_ENABLED. Ini tidak muncul
+  pada alur normal Telegram. Tidak ada credential pada URL tombol proyek.
+- /projects menampilkan tombol Web App berisi nama proyek dan Agent dari registry
+  seluruh Agent yang dikonfigurasi. Daftar dipaginasi 20 tombol. Klik langsung membuka
+  terminal proyek/Agent tersebut. Sesi terminal_ready diprioritaskan atas riwayat yang
+  lebih baru diubah judulnya. /use untuk workflow bot lama tetap tersedia terpisah.
+- Proyek terakhir disimpan sebagai metadata lokal agar dapat dibuka kembali. Tautan
+  /projects yang eksplisit diprioritaskan; project/Agent harus ada pada state owner.
+- Hapus tersedia pada sesi aktif dan arsip. Dialog konfirmasi menyebut sesi dan Agent.
+  Agent harus online serta mendukung mini.session-delete. Penghapusan baru dilakukan
+  setelah shell dan proses sesi terverifikasi berhenti. Gagal berhenti: riwayat tetap.
+- Agent menghapus record sesi/outbox/threadId dari jurnal Mini App dan menyimpan
+  receipt minimal sampai ACK. Controller menghapus pesan, command, metadata sesi dan
+  artifact Mini App lewat transaksi; file artifact dihapus sebelum status sukses.
+  Receipt raa_mini_deletions membuat duplikat/restart dapat direkonsiliasi dan mencegah
+  UUID terhapus dibuat kembali. Receipt berisi ID/routing/status saja, bukan chat.
+- Folder proyek, source, auth.json, akun dashboard dan riwayat internal Codex CLI di
+  CODEX_HOME tidak dihapus. Backup database yang sudah dibuat tidak ditulis ulang.
+- Permintaan hapus yang responsnya hilang dilacak dengan ID yang sama. Saat aplikasi
+  tersambung/dibuka lagi, status dibaca lewat endpoint receipt; mutasi tidak dikirim
+  ulang secara otomatis. Offline/close unknown tidak dianggap berhasil.
+- Migration 13 menambah raa_mini_logins, raa_mini_deletions dan kolom status terminal.
+  Perbarui/build/migrate Controller dahulu, kemudian perbarui kedua Agent dan restart
+  melalui startup lama. Buka ulang Mini App dari Telegram sekali setelah deployment
+  agar otorisasi awal baru dan cookie privat dapat dibuat. Tidak ada ENV rahasia baru.

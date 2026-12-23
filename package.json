@@ -8,7 +8,7 @@
     "node": ">=22.17.0"
   },
   "scripts": {
-    "build": "pnpm --filter @remote/protocol build && pnpm --filter @remote/controller build && pnpm --filter @remote/agent build",
+    "build": "pnpm terminal:prepare && node scripts/clean-retired-chat.mjs && pnpm --filter @remote/protocol build && pnpm --filter @remote/controller build && pnpm --filter @remote/agent build",
     "typecheck": "pnpm --filter @remote/protocol build && tsc --noEmit && pnpm -r typecheck",
     "test": "pnpm --filter @remote/protocol build && vitest run",
     "test:unit": "pnpm --filter @remote/protocol build && vitest run --exclude tests/connection.test.ts --exclude tests/mysql.integration.test.ts",
@@ -39,14 +39,15 @@
     "setup:local": "node --experimental-strip-types scripts/setup-local.ts",
     "dummy:worker": "node fixtures/dummy-worker/worker.mjs",
     "mini:inspect": "pnpm --filter @remote/protocol build && node --import tsx scripts/inspect-mini-session.ts",
-    "mini:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/mini-check.ts",
+    "mini:check": "pnpm terminal:prepare && pnpm --filter @remote/protocol build && node --import tsx scripts/mini-check.ts",
     "mini:preview": "node --import tsx scripts/mini-preview.ts",
     "mini:menu": "node --import tsx scripts/mini-menu.ts",
     "test:mini-ui": "playwright test",
     "setup:workspace": "node --import tsx scripts/setup-workspace.ts",
     "workspace:check": "pnpm --filter @remote/protocol build && node --import tsx scripts/workspace-check.ts",
     "setup:backend-mcp": "pnpm --filter @remote/protocol build && node --import tsx scripts/setup-backend-mcp.ts",
-    "backend:mcp-check": "pnpm --filter @remote/protocol build && node --import tsx scripts/backend-mcp-check.ts"
+    "backend:mcp-check": "pnpm --filter @remote/protocol build && node --import tsx scripts/backend-mcp-check.ts",
+    "terminal:prepare": "node scripts/prepare-terminal.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
@@ -58,5 +59,10 @@
     "typescript": "^5.8.0",
     "vitest": "^3.2.0",
     "ws": "^8.18.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "node-pty"
+    ]
   }
 }

@@ -13,6 +13,7 @@ export const agentConfigSchema = z.object({
   CLOUDPANEL_ENABLED:z.enum(['true','false']).default('false'),
   CLOUDPANEL_EXECUTABLE:z.string().refine(path.isAbsolute).default('/usr/bin/clpctl'),
   REMOTE_CODEX_ENABLED: z.enum(['true','false']).default('false'),
+  REMOTE_TERMINAL_SHELL:z.string().refine(path.isAbsolute).optional(),
   REMOTE_TERMINAL_ENABLED: z.enum(['true','false']).default('false'),
   AGENT_ID: agentIdSchema,
   AGENT_TOKEN: agentTokenSchema,

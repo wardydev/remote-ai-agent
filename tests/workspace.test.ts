@@ -9,7 +9,6 @@ import {WorkspaceManager,backendUrl,runCommand} from '../apps/agent/src/workspac
 import {ScriptRegistry} from '../apps/agent/src/script-registry.js';
 import {CredentialVault} from '../apps/agent/src/credential-vault.js';
 import {WorkspaceService} from '../apps/controller/src/workspace-service.js';
-import {parseWorkspaceTool} from '../apps/agent/src/workspace-tools.js';
 import {controllerConfigSchema} from '../apps/controller/src/config.js';
 import {type WorkspaceAction,type WorkspaceRequest} from '../packages/protocol/src/index.js';
 const cleanup:Array<()=>Promise<unknown>>=[];afterEach(async()=>{for(const fn of cleanup.splice(0).reverse())await fn();});
@@ -95,11 +94,6 @@ describe('workspace provisioning and backend credentials',()=>{
   const registered=await execute({action:'project.plan',project:{id:'site-project',name:'Site project',source:'folder',location:(applied.data as any).documentRoot}});expect(registered.ok).toBe(true);
  });
  it('does not run CloudPanel when disabled',async()=>{const f=await fixture();expect((await f.execute({action:'site.plan',site:{domain:'demo.example.com',siteUser:'demo',runtime:'node',port:5000,version:'22'}})).code).toBe('CLOUDPANEL_UNAVAILABLE');expect(f.run).not.toHaveBeenCalled();});
- it('constrains model tools to active-project read access and excludes secret ingestion',()=>{
-  expect(parseWorkspaceTool({action:'backend.list'},'demo')).toEqual({action:'backend.list',projectId:'demo'});
-  expect(()=>parseWorkspaceTool({action:'backend.list',projectId:'other'},'demo')).not.toThrow();expect(parseWorkspaceTool({action:'backend.list',projectId:'other'},'demo')).toMatchObject({projectId:'demo'});
-  expect(()=>parseWorkspaceTool({action:'backend.put',cookie:'secret'},'demo')).toThrow('TOOL_ACTION_DENIED');
- });
  it('runs real subprocesses with bounded output and no shell evaluation',async()=>{expect(await runCommand(process.execPath,['-e','process.stdout.write(process.argv[1])','$(echo unsafe)'])).toBe('$(echo unsafe)');await expect(runCommand(process.execPath,['-e','process.stdout.write("a".repeat(100))'],{limit:10})).rejects.toThrow('RESPONSE_TOO_LARGE');});
 });
 describe('multi-Agent credentials and workspace broker',()=>{
@@ -118,7 +112,6 @@ describe('multi-Agent credentials and workspace broker',()=>{
   const f=await fixture(),plan=await f.execute({action:'project.plan',project:{id:'second',name:'Second',source:'github',location:'git@github.com:example/repo.git'}}),stages:string[]=[];
   await f.manager.execute({id:randomUUID(),actorId:'123',expiresAt:Date.now()+300000,operation:{action:'project.apply',reviewId:(plan.data as any).reviewId}},stage=>stages.push(stage));
   expect(stages).toEqual(['preparing','cloning','registering']);
-  expect(parseWorkspaceTool({action:'process.stop',projectId:'other',name:'dev'},'demo')).toEqual({action:'process.stop',projectId:'demo',name:'dev'});
  });
 
  it('requires different credentials for every Agent',()=>{

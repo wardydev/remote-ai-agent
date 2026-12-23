@@ -31,6 +31,7 @@ export class MiniTerminal {
    }
   },15000);this.timer.unref();
  }
+ removeSession(sessionId:string):void{for(const[id,viewer]of this.viewers)if(viewer.session.id===sessionId){try{viewer.ws.send(JSON.stringify({type:'state',status:'closed',sessionId}));}catch{/* Socket already closed. */}viewer.ws.close(1000,'Session deleted');this.viewers.delete(id);}}
  upgrade(request:IncomingMessage,socket:Duplex,head:Buffer):boolean{
   if(request.url?.split('?')[0]!=='/mini-api/terminal')return false;
   if(request.url!=='/mini-api/terminal'||!request.headers.origin||!this.origins.has(request.headers.origin)||this.wss.clients.size>=16){socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return true;}

@@ -16,9 +16,9 @@ const server=createServer(async(req,res)=>{
     if(url.pathname.startsWith('/mini-api/')) {
       if(!['GET','POST','OPTIONS'].includes(req.method??'')){res.writeHead(405);res.end();return;}
       const chunks:Buffer[]=[];let size=0;for await(const data of req){size+=data.length;if(size>16384){res.writeHead(413);res.end();return;}chunks.push(data);}
-      const headers:Record<string,string>={};for(const key of ['authorization','content-type','origin']){const value=req.headers[key];if(typeof value==='string')headers[key]=value;}
+      const headers:Record<string,string>={};for(const key of ['authorization','content-type','origin','cookie']){const value=req.headers[key];if(typeof value==='string')headers[key]=value;}
       const response=await fetch(new URL(url.pathname+url.search,backend),{method:req.method,headers,signal:AbortSignal.timeout(20000),redirect:'error',...(req.method==='POST'?{body:Buffer.concat(chunks)}:{})});
-      res.writeHead(response.status,{'Content-Type':response.headers.get('content-type')??'application/json'});if(response.body)for await(const bytes of response.body as any)res.write(bytes);res.end();return;
+      res.writeHead(response.status,{'Content-Type':response.headers.get('content-type')??'application/json',...(response.headers.getSetCookie().length?{'Set-Cookie':response.headers.getSetCookie()}:{})});if(response.body)for await(const bytes of response.body as any)res.write(bytes);res.end();return;
     }
     const asset=assets[url.pathname];if(!asset){res.writeHead(404);res.end();return;}
     res.writeHead(200,{'Content-Type':asset.type});res.end(await readFile(asset.file));

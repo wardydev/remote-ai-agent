@@ -8,7 +8,6 @@ import os from 'node:os';
 import {ManagedProcesses} from '../apps/agent/src/managed-process.js';
 import {ScriptRegistry} from '../apps/agent/src/script-registry.js';
 import {NativeProcessInspector} from '../apps/agent/src/processes.js';
-import {rpcError} from '../apps/agent/src/mini-rpc.js';
 const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{for(const fn of cleanups.splice(0).reverse())await fn();});
 async function fixture(){
@@ -74,12 +73,5 @@ describe('Agent-owned persistent applications',()=>{
   const plan=await f.manager.plan('demo',{name:'dev',executable:process.execPath,args:[]});await expect(f.manager.start('demo',plan.reviewId)).rejects.toThrow('PROCESS_RECOVERY_REQUIRED');
   // Do not let fixture cleanup treat this deliberately false identity as a real owner.
   f.records.clear();
- });
-});
-describe('sanitized Codex RPC diagnoses',()=>{
- it('reports the failing method and allowlisted reason without leaking raw errors',()=>{
-  const error=rpcError('thread/resume',{code:-32000,message:'Thread private-session-id not found; token=super-secret'});
-  expect(error.message).toBe('CODEX_THREAD_NOT_FOUND');expect(error.reason).toBe('THREAD_NOT_FOUND');expect(error.method).toBe('thread/resume');expect(JSON.stringify(error)).not.toContain('super-secret');
-  expect(rpcError('turn/start',{message:'sandbox permission denied cookie=private'}).reason).toBe('POLICY_OR_PERMISSION');
  });
 });

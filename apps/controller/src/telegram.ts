@@ -1,3 +1,4 @@
+import {installTerminalProjects} from './telegram-projects.js';
 import type{AgentLoop}from'./agent-loop.js';
 import type { CredentialService } from './credentials.js';
 import { agentIdSchema, isOwnerPrivateChat } from '@remote/protocol';
@@ -22,7 +23,7 @@ export const telegramCommands = [
   { command: 'stop', description: 'Stop script terdaftar' },
   { command: 'restart', description: 'Restart script terdaftar' },
   { command: 'logs', description: 'Log script yang disanitasi' },
-  { command: 'projects',description: 'Project terdaftar' },{ command: 'use',description: 'Pilih project aktif' },
+  { command: 'projects',description: 'Daftar project dan buka terminal' },{ command: 'use',description: 'Pilih project aktif' },
   {command:'scriptinfo',description:'Cari script dan jelaskan cara pakainya'},
   {command:'execscript',description:'Siapkan script sekali jalan dengan approval'},
   {command:'fix',description:'Identifikasi dan rencana perbaikan sebelum coding'},
@@ -34,7 +35,7 @@ export const telegramCommands = [
 
 export function createTelegramBot(token: string, ownerId: number, registry: AgentRegistry,
   usage: Pick<UsageService, 'read'>,
-  options: { loop?:AgentLoop; defaultAgentId: string; timezone?: string; tasks?: TaskService; credentials?:CredentialService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[];voice?:VoiceOptions },
+  options: { miniAppUrl?:string;projectAgentIds?:string[];loop?:AgentLoop; defaultAgentId: string; timezone?: string; tasks?: TaskService; credentials?:CredentialService; intent?: IntentProvider; defaultProjectId?: string; model?: string; secrets?: string[];voice?:VoiceOptions },
 ) {
   const bot = new Bot(token);
   const recentUpdates = new Set<number>();
@@ -55,7 +56,8 @@ export function createTelegramBot(token: string, ownerId: number, registry: Agen
     if (ctx.message?.text?.startsWith('/')) resetAiContext?.(String(ctx.from!.id));
     await next();
   });
-  bot.command(['start', 'help'], ctx => ctx.reply(
+  const terminalProjects=options.miniAppUrl&&options.tasks?installTerminalProjects(bot,options.tasks.store,registry,options.projectAgentIds??[options.defaultAgentId],options.miniAppUrl):undefined;
+  bot.command(['start', 'help'], ctx => ctx.match==='projects'&&terminalProjects?terminalProjects(ctx):ctx.reply(
     'Hi Dad, Kids here. Pilih project dahulu lewat /projects.\n/agents /status /usage\n/projects /use <project>\n/tasks [task-id]\n/scripts [project/script]\n/run project/script\n/stop project/script\n/restart project/script\n/logs project/script [1-100]\n/codex [project/script] <pertanyaan> atau @codex <pertanyaan>\n/fix project/script <masalah> — rencana sebelum coding\n/scriptinfo [project/script] <file/pertanyaan>\n/execscript [project/script] <file> [ID...] — siapkan approval\n/testservice project/test-id [credential-id] — approval pengujian\n/cancel <task-id> — investigasi\n/cancelvoice — batalkan transkripsi\nInstruksi bahasa alami tersedia jika intent AI aktif. Start/stop/restart langsung jika target jelas. Stop/restart API mencakup dependants. Voice tersedia jika modul aktif. Coding memerlukan rencana dan approval. Balas rencana dengan “gas koding”; “jangan koding dulu” menahan coding.',
   ));
   bot.command('agents', ctx => {

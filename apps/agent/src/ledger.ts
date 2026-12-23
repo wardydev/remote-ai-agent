@@ -54,6 +54,7 @@ export class ExecutionLedger {
     if(value!==undefined){this.assertOwner();this.db.prepare('INSERT OR REPLACE INTO workflow_records VALUES(?,?)').run(id,JSON.stringify(value));}
     const row=this.db.prepare('SELECT value FROM workflow_records WHERE id=?').get(id) as {value:string}|undefined;return row?JSON.parse(row.value):undefined;
   }
+  deleteWorkflow(id:string):void{this.assertOwner();this.db.prepare('DELETE FROM workflow_records WHERE id=?').run(id);}
   renew(): void {
     const result = this.db.prepare('UPDATE runtime_owner SET expires_at=? WHERE id=1 AND owner=?').run(Date.now() + 30_000, this.owner);
     if (result.changes !== 1) throw new Error('Agent ledger ownership lost');

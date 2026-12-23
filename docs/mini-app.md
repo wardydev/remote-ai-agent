@@ -1,3 +1,5 @@
+Dokumentasi terminal langsung terbaru: docs/direct-terminal.txt. Bagian AI Chat/App Server di bawah merupakan catatan arsitektur lama.
+
 # Kids Mini App — Chat Codex dan Terminal
 
 Mini App memakai Codex App Server **stdio di Windows RDP**, diteruskan melalui koneksi Agent yang sudah ada. Tidak ada DeepInfra atau peringkas tambahan pada jalur ini. Bot Telegram lama tetap menggunakan satu long polling di VPS.

@@ -17,6 +17,7 @@ export const miniCommandSchema = z.discriminatedUnion('action', [
   z.object({ ...base, action: z.literal('artifacts') }).strict(),
   z.object({ ...base, action: z.literal('close') }).strict(),
   z.object({ ...base, action: z.literal('archive') }).strict(),
+  z.object({ ...base, action: z.literal('delete'),confirmed:z.literal(true) }).strict(),
 ]);
 export type MiniCommand = z.infer<typeof miniCommandSchema>;
 // Chunking keeps UTF-8, diffs and terminal output below the existing WS limit.

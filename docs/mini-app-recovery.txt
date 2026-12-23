@@ -1,3 +1,5 @@
+Dokumentasi terminal langsung terbaru: docs/direct-terminal.txt. Bagian AI Chat/App Server di bawah merupakan catatan arsitektur lama.
+
 PENYESUAIAN PEMULIHAN MINI APP / PERCAKAPAN / AKUN
 
 Perubahan

@@ -114,6 +114,10 @@ Percakapan Kids memakai [agent loop LLM](docs/agent-loop.md) dengan tool status/
 
 ### Telegram Mini App
 
+Mini App kini membuka **terminal PTY langsung** ketika proyek dipilih. AI Chat telah dihentikan; riwayat lama tetap dapat dibaca. Panduan update Controller/RDP/VPS dan validasi: [terminal langsung](docs/direct-terminal.txt).
+
 Chat Codex native, terminal RDP, approval, preview gambar, dan review Commit/Push: [setup dan pengujian](docs/mini-app.md). Controller tetap memakai long polling yang sekarang.
 
-Pemulihan terminal/sesi lama, judul dan arsip percakapan, serta safe area fullscreen Telegram: [penyesuaian Mini App](docs/mini-app-recovery.txt), membutuhkan migration 12 dan pembaruan Controller/kedua Agent.
+Pemulihan terminal/sesi lama, judul dan arsip percakapan, serta safe area fullscreen Telegram: [penyesuaian Mini App](docs/mini-app-recovery.txt), versi terbaru membutuhkan migration 13 dan pembaruan Controller/kedua Agent.
+
+Mini App mendukung pemulihan sesi Telegram otomatis, `/projects` dengan tombol terminal per Agent, serta Hapus permanen riwayat Mini App setelah penghentian sesi terkonfirmasi. Lihat [panduan terminal dan pemulihan](docs/direct-terminal.txt).

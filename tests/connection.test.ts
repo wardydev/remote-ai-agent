@@ -67,7 +67,7 @@ describe('real Controller WebSocket handshake', () => {
     const miniStore={session:vi.fn(async(value:string)=>value===id?{id,projectId:'second',createdAt:0,updatedAt:0,cursor:0}:undefined),command:vi.fn(),packet:vi.fn()};
     const controller=createController(c,taskStore as unknown as TaskStore,miniStore as unknown as MiniStore);cleanup.push(()=>controller.app.close());
     const address=await controller.app.listen({host:'127.0.0.1',port:0}),agent=connect(address.replace('http:','ws:')+'/agent');await once(agent,'open');
-    let next=once(agent,'message');agent.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:'rdp-01',timestamp:new Date().toISOString(),type:'agent.register',payload:{agentVersion:'0.1.0',metrics,capabilities:['system.status','mini.remote','mini.terminal']}}));await next;
+    let next=once(agent,'message');agent.send(JSON.stringify({version:1,messageId:randomUUID(),agentId:'rdp-01',timestamp:new Date().toISOString(),type:'agent.register',payload:{agentVersion:'0.1.0',metrics,capabilities:['system.status','mini.remote','mini.terminal','mini.direct-terminal']}}));await next;
     const fields=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123})});fields.set('hash',createHmac('sha256',createHmac('sha256','WebAppData').update(bot).digest()).update([...fields].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${k}=${v}`).join('\n')).digest('hex'));
     const auth=await controller.app.inject({method:'POST',url:'/mini-api/auth',headers:{origin},payload:{initData:fields.toString()}});expect(auth.statusCode).toBe(200);
     const browser=new WebSocket(address.replace('http:','ws:')+'/mini-api/terminal',{origin});cleanup.push(()=>browser.terminate());await once(browser,'open');
