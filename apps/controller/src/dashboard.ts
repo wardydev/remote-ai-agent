@@ -1,3 +1,4 @@
+import {installNotificationRoutes,type NotificationServices} from './notification-services.js';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -14,7 +15,7 @@ import type {CodexAuthGroups} from './codex-auth-groups.js';
 import type { CodexAuthService } from './codex-auth-service.js';
 
 export function installDashboard(app: FastifyInstance,config: ControllerConfig,services: {
-  tasks: TaskService; registry: AgentRegistry; registryManagement: RegistryManagement; telemetry: TelemetryCache; usage: UsageService;codexAuth?:CodexAuthService;authGroups?:CodexAuthGroups;authServices?:Map<string,CodexAuthService>;credentials?:CredentialService;
+  notifications?:NotificationServices; tasks: TaskService; registry: AgentRegistry; registryManagement: RegistryManagement; telemetry: TelemetryCache; usage: UsageService;codexAuth?:CodexAuthService;authGroups?:CodexAuthGroups;authServices?:Map<string,CodexAuthService>;credentials?:CredentialService;
 }) {
   const salt = randomBytes(16); const password = scryptSync(config.DASHBOARD_PASSWORD!,salt,32);
   const sessions = new Map<string,number>(); const attempts = new Map<string,{ count: number; until: number }>();
@@ -70,6 +71,8 @@ export function installDashboard(app: FastifyInstance,config: ControllerConfig,s
       return reply.code(code === 'UNAUTHORIZED' ? 403 : code === 'SERVICE_UNAVAILABLE' ? 503 : 409).send({ error: code });
     }
   };
+  if(services.notifications)installNotificationRoutes(app,'/dashboard/api/notifications',services.notifications);
+  app.get('/dashboard/notification-panel.js',async(_,reply)=>reply.type('text/javascript').send(await readFile(new URL('../ui/mini/notification-panel.js',import.meta.url),'utf8')));
   app.get('/dashboard/api/state',safe(async () => {
     const snapshot = await services.tasks.store.scripts(services.tasks.agentId);
     const agents = services.registry.list(); const online = services.tasks.online();

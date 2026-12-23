@@ -22,6 +22,7 @@ function record(row: RowDataPacket): TaskRecord {
     notifyMessageId: row.notify_message_id ? Number(row.notify_message_id) : undefined };
 }
 export interface TaskStore {
+  requestTask?(actor:string,key:string):Promise<TaskRecord|undefined>;
   memory?:ConversationMemory;
   auth?:AuthStore;
   voice?:VoiceStore;
@@ -52,6 +53,7 @@ export interface TaskStore {
   cancellations?(agentId: string,actorId?: string): Promise<Array<{ id: string; actorId: string }>>;
   recordAiUsage?(actorId: string,model: string,outcome: string,usage?: { promptTokens?: number; completionTokens?: number; estimatedCost?: number }): Promise<void>;
   createRegistryChange?(agentId: string,request: RegistryChange): Promise<RegistryChangeRecord>;
+  registryChange?(agentId:string,actorId:string,id:string):Promise<RegistryChangeRecord|undefined>;
   registryChanges?(agentId: string,actorId?: string): Promise<RegistryChangeRecord[]>;
   registryResult?(agentId: string,result: RegistryChangeResult): Promise<void>;
 }
@@ -87,6 +89,10 @@ export class MySqlTaskStore implements TaskStore {
   async scripts(agentId: string): Promise<RegistrySnapshot | undefined> {
     const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT registry_json FROM raa_agents WHERE id=?', [agentId]);
     return rows[0]?.registry_json ? decode(rows[0].registry_json) : undefined;
+  }
+  async requestTask(actor:string,key:string):Promise<TaskRecord|undefined>{
+    const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_tasks WHERE actor_id=? AND idempotency_key=?',[actor,key]);
+    return rows[0]?record(rows[0]):undefined;
   }
   async create(actorId: string, agentId: string, payload: TaskPayload, key: string): Promise<TaskRecord> {
     // MySQL JSON can reorder nested keys; match the schema order used on the wire.
@@ -317,6 +323,10 @@ export class MySqlTaskStore implements TaskStore {
         request.id,request.actorId,agentId,request.projectId,request.definition.id,JSON.stringify(request),'pending',now,now]);
       await this.audit(c,request.actorId,null,'registry.request','pending'); return { request,status: 'pending',createdAt: now };
     });
+  }
+  async registryChange(agentId:string,actorId:string,id:string):Promise<RegistryChangeRecord|undefined>{
+    const [rows]=await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_registry_changes WHERE id=? AND agent_id=? AND actor_id=?',[id,agentId,actorId]);
+    const row=rows[0];return row?{request:decode<RegistryChange>(row.request_json),status:row.status,result:row.result_json?decode<RegistryChangeResult>(row.result_json):undefined,createdAt:Number(row.created_at)}:undefined;
   }
   async registryChanges(agentId: string,actorId?: string): Promise<RegistryChangeRecord[]> {
     const [rows] = await this.pool.execute<RowDataPacket[]>('SELECT * FROM raa_registry_changes WHERE agent_id=? AND (? IS NULL OR actor_id=?) ORDER BY created_at DESC LIMIT 30',[agentId,actorId ?? null,actorId ?? null]);

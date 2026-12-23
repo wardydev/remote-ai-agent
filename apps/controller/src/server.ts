@@ -1,3 +1,4 @@
+import {NotificationServices} from './notification-services.js';
 import {MiniFailureDiagnostics,miniFailureCode} from './mini-diagnostics.js';
 import {WorkspaceService} from './workspace-service.js';
 import { installMiniApp } from './mini-app.js';
@@ -47,21 +48,26 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
   const inspection=tasks?new InspectionService(tasks,config.TELEGRAM_OWNER_ID??'',send):undefined;
   const credentials=tasks?new CredentialService(tasks,config.TELEGRAM_OWNER_ID??'',send):undefined;
   const registryManagement = taskStore ? new RegistryManagement(taskStore,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID ?? '',send) : undefined;
+  const registryServices=new Map<string,RegistryManagement>(registryManagement?[[config.AGENT_ID,registryManagement]]:[]);
+  if(taskStore)for(const id of taskServices.keys())if(!registryServices.has(id))registryServices.set(id,new RegistryManagement(taskStore,registry,id,config.TELEGRAM_OWNER_ID??'',send));
   const telemetry = new TelemetryCache();
+  const telemetryServices=new Map<string,TelemetryCache>([[config.AGENT_ID,telemetry]]);
+  for(const id of taskServices.keys())if(!telemetryServices.has(id))telemetryServices.set(id,new TelemetryCache());
+  const notifications=taskStore?new NotificationServices(JSON.parse(config.NOTIFICATION_SERVICES),config.TELEGRAM_OWNER_ID??'',taskStore,taskServices,registryServices,telemetryServices):undefined;
   const codexAuth=config.CODEX_AUTH_ENABLED==='true'&&taskStore?.auth?new CodexAuthService(taskStore.auth,registry,config.AGENT_ID,config.TELEGRAM_OWNER_ID!,send,usage):undefined;
   const authServices=new Map<string,CodexAuthService>(codexAuth?[[config.AGENT_ID,codexAuth]]:[]);
   if(codexAuth&&taskStore?.auth)for(const id of Object.keys(agentCredentials))if(id!==config.AGENT_ID)authServices.set(id,new CodexAuthService(taskStore.auth,registry,id,config.TELEGRAM_OWNER_ID!,send,usage));
   const groupStore=authGroupStore??(taskStore instanceof MySqlTaskStore?new MySqlAuthGroupStore(taskStore.pool):undefined);
   const authGroups=codexAuth&&groupStore?new CodexAuthGroups(groupStore,authServices,registry,config.TELEGRAM_OWNER_ID!,send):undefined;
   for(const [agentId,service] of authServices){service.groupGuard=async()=>!!authGroups&&await authGroups.busy();const taskService=taskServices.get(agentId);if(taskService)taskService.authGuard=async()=>{const state=await service.store.state(agentId);return !state.activeOperationId&&state.state?.status==='signed_in'&&!await service.groupGuard!();};}
-  if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage,codexAuth,authGroups,authServices,credentials });
+  if (config.DASHBOARD_ENABLED === 'true' && tasks && registryManagement) installDashboard(app,config,{ tasks,registry,registryManagement,telemetry,usage,codexAuth,authGroups,authServices,credentials,notifications });
   const miniData=miniStore??(config.MINI_APP_ENABLED==='true'&&taskStore instanceof MySqlTaskStore?new MySqlMiniStore(taskStore.pool,config.TELEGRAM_OWNER_ID!,config.AGENT_ID,config.MINI_APP_DATA_KEY!):undefined);
   if(config.MINI_APP_ENABLED==='true'&&(!miniData||!taskStore))throw new Error('Mini App persistence required');
   const workspaces=new WorkspaceService(config.TELEGRAM_OWNER_ID??'',id=>registry.list().some(a=>a.id===id&&a.online&&a.capabilities?.includes('workspace.manage')),send,taskStore instanceof MySqlTaskStore?taskStore.pool:undefined);
-  const mini=config.MINI_APP_ENABLED==='true'&&miniData&&taskStore?installMiniApp(app,config,miniData,taskStore,registry,send,workspaces,authServices):undefined;
+  const mini=config.MINI_APP_ENABLED==='true'&&miniData&&taskStore?installMiniApp(app,config,miniData,taskStore,registry,send,workspaces,authServices,notifications):undefined;
   const taskTimer = setInterval(() => { void Promise.all([...taskServices.values()].map(service=>service.tick())).catch(() => app.log.error('Task queue operation failed; no task automatically replayed')); },1000);
   taskTimer.unref();
-  const registryTimer = setInterval(() => { void registryManagement?.tick().catch(() => app.log.error('Registry queue operation failed')); },2000);
+  const registryTimer = setInterval(() => { void Promise.all([...registryServices.values()].map(service=>service.tick())).catch(() => app.log.error('Registry queue operation failed')); },2000);
   registryTimer.unref();
   const authTimer=setInterval(()=>{void Promise.all([...authServices.values()].map(service=>service.tick())).then(()=>authGroups?.tick()).catch(()=>app.log.error('Codex auth persistence unavailable'));},1000);authTimer.unref();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES, perMessageDeflate: false });
@@ -166,7 +172,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
             else await agentAuth.acceptChallenge(event.payload);
           }).catch(()=>app.log.error('Codex auth event not acknowledged; raw payload omitted')).finally(()=>{pendingEvents--;});
         }else if (event.type === 'script.telemetry') {
-          if (registry.list().some(agent => agent.id === agentId && agent.capabilities?.includes('script.telemetry'))) telemetry.accept(event.payload);
+          if (registry.list().some(agent => agent.id === agentId && agent.capabilities?.includes('script.telemetry'))) telemetryServices.get(agentId)?.accept(event.payload);
         } else if (event.type === 'script.registry' || event.type === 'task.event' || event.type === 'registry.result') {
           if (!agentTasks) return;
           if (!registry.list().some(agent => agent.id === agentId && agent.capabilities?.includes('script.control'))) {
@@ -177,7 +183,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
           durableEvents = durableEvents.then(async () => {
             if (ws.readyState !== WebSocket.OPEN || sockets.get(agentId) !== ws) return;
             if (event.type === 'script.registry') await agentTasks.register(event.payload);
-            else if (event.type === 'registry.result') agentId===config.AGENT_ID&&await registryManagement?.result(event.payload);
+            else if (event.type === 'registry.result') await registryServices.get(agentId)?.result(event.payload);
             else if (await agentTasks.event(event.payload)) {
               if (ws.readyState === WebSocket.OPEN) send(agentId, { version: 1,messageId: randomUUID(),agentId,
                 timestamp: new Date().toISOString(),type: 'event.ack',payload: { eventId: event.payload.eventId } });
@@ -214,7 +220,7 @@ export function createController(config: ControllerConfig, taskStore?: TaskStore
     clearInterval(taskTimer);
     clearInterval(registryTimer);
     clearInterval(authTimer);await authGroups?.close();await Promise.all([...authServices.values()].map(service=>service.close()));
-    await registryManagement?.close();
+    await Promise.all([...registryServices.values()].map(service=>service.close()));
     await Promise.all([...taskServices.values()].map(service=>service.close()));
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));

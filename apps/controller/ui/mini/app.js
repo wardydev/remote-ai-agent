@@ -1,3 +1,4 @@
+import {openNotifications} from './notification-panel.js';
 import {SessionAccess} from './session-access.js';
 import {installWorkspaceForms} from './workspace-forms.js';
 import {TerminalChannel} from './terminal-channel.js';
@@ -120,3 +121,6 @@ window.addEventListener('online',()=>{void(token?recoverSession():authenticate()
 window.addEventListener('pageshow',()=>{if(token)void recoverSession();});document.addEventListener('visibilitychange',()=>{if(!document.hidden&&token)void recoverSession();});
 if(new URLSearchParams(location.search).get('demo')==='1')showDemo();else if(new URLSearchParams(location.search).get('preview')==='1')$('preview-access').hidden=false;else authenticate().catch(error);
 installWorkspaceForms({openProject:(id,agentId)=>chooseProject(projectKey(id,agentId)),api,getState:()=>state,getSession:()=>session,refresh,notice,error,demo:()=>demo});
+
+$('notification-services').onclick=safeRun(()=>openNotifications({api}));
+$('project-notifications').onclick=safeRun(()=>openNotifications({api,project:session?{agentId:session.agentId||state.agentId,projectId:session.projectId}:undefined}));

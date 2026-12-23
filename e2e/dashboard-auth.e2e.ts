@@ -32,3 +32,21 @@ test('one dashboard authorization displays both Agents, applies one group and re
  Object.assign(accounts.groups[0],{status:'failed',sourceStatus:'failed',sourceCode:'CACHE_FORMAT_UNSUPPORTED',targets:[{agentId:'rdp-01',status:'cancelled'}]});delete accounts.agents[1].challenge;
  await page.reload();await expect(page.locator('.auth-card').first()).toContainText('Operasi sumber: Gagal');await expect(page.locator('.auth-card').first()).toContainText('Format kredensial tidak kompatibel');await expect(page.getByRole('button',{name:'Terapkan akun sumber ke Agent yang gagal',exact:true})).toBeEnabled();
 });
+
+test('opens notification controls from the existing Scripts dashboard and targets the configured Agent',async({page})=>{
+ const requests:any[]=[];const snapshot={agentId:'rdp-01',agents:[],registry:{configRevision:'a'.repeat(64),projects:[]},telemetry:[],tasks:[],changes:[],registryWritable:false};
+ await page.route('**/dashboard**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/dashboard')return route.fulfill({contentType:'text/html',body:readFileSync(new URL('../apps/controller/ui/index.html',import.meta.url),'utf8')});
+  if(path==='/dashboard/notification-panel.js')return route.fulfill({contentType:'text/javascript',body:readFileSync(new URL('../apps/controller/ui/mini/notification-panel.js',import.meta.url),'utf8')});
+  if(path==='/dashboard/app.js'||path==='/dashboard/app.css')return route.fulfill({contentType:path.endsWith('.js')?'text/javascript':'text/css',body:readFileSync(new URL('../apps/controller/ui/'+path.split('/').at(-1),import.meta.url),'utf8')});
+  if(path.endsWith('/session'))return route.fulfill({json:{authenticated:true}});
+  if(path.endsWith('/state'))return route.fulfill({json:snapshot});
+  if(path.endsWith('/notifications'))return route.fulfill({json:{services:[{agentId:'vps-01',projectId:'notifications',scriptId:'notify',name:'Internal notifications',entrypoint:'notify.php',online:true,registered:true,ready:true,observation:null}]}});
+  if(path.endsWith('/notifications/actions')){requests.push(route.request().postDataJSON());return route.fulfill({json:{status:'queued'}});}
+  if(path.includes('/notifications/requests/'))return route.fulfill({json:{task:{status:'completed',result:{code:'STOPPED',processStatus:'stopped'}}}});
+  return route.fulfill({status:404,json:{error:'NOT_FOUND'}});
+ });
+ await page.goto('/dashboard#scripts');await page.getByRole('button',{name:'Notifikasi PHP',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Service notifikasi PHP'});await expect(dialog).toBeVisible();
+ page.once('dialog',d=>d.accept());await dialog.getByRole('button',{name:'Stop',exact:true}).click();await expect(dialog.locator('pre')).toContainText('STOPPED');expect(requests).toHaveLength(1);expect(requests[0]).toMatchObject({agentId:'vps-01',projectId:'notifications',action:'stop',confirmed:true});
+});

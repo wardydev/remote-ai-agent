@@ -1,3 +1,4 @@
+import {installNotificationRoutes,type NotificationServices} from './notification-services.js';
 import {MiniLogins} from './mini-login.js';
 import {z} from 'zod';
 import type {CodexAuthService} from './codex-auth-service.js';
@@ -22,7 +23,7 @@ export function miniOrigins(config:ControllerConfig):Set<string> {
   for(const value of values){const u=new URL(value);if(u.origin!==value||u.username||u.password||(u.protocol!=='https:'&&!['localhost','127.0.0.1'].includes(u.hostname)))throw new Error('INVALID_MINI_ORIGIN');}
   return new Set(values);
 }
-export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store:MiniStore,tasks:TaskStore,registry:AgentRegistry,send:(id:string,event:object)=>boolean,workspaces?:WorkspaceService,authServices=new Map<string,CodexAuthService>()) {
+export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store:MiniStore,tasks:TaskStore,registry:AgentRegistry,send:(id:string,event:object)=>boolean,workspaces?:WorkspaceService,authServices=new Map<string,CodexAuthService>(),notifications?:NotificationServices) {
   const logins=new MiniLogins(config.TELEGRAM_OWNER_ID!,store instanceof MySqlMiniStore?store.pool:undefined);
   const tokens=new MiniTokens(),origins=miniOrigins(config),attempts=new Map<string,{at:number;count:number}>();
   const online=(id=config.AGENT_ID)=>registry.list().some(agent=>agent.id===id&&agent.online&&agent.capabilities?.includes('mini.remote'));
@@ -59,6 +60,7 @@ export function installMiniApp(app:FastifyInstance,config:ControllerConfig,store
     return{token:tokens.issue(),expiresIn:3600};
   });
   app.post('/mini-api/logout',async(req,reply)=>{tokens.revoke(req.headers.authorization!.slice(7));await logins.revoke(logins.read(req.headers.cookie));reply.header('Set-Cookie',logins.cookie('',true));return{ok:true};});
+  if(notifications)installNotificationRoutes(app,'/mini-api/notifications',notifications);
   const allowedAgents=[config.AGENT_ID,...Object.keys(JSON.parse(config.AGENT_CREDENTIALS??'{}'))];
   app.get('/mini-api/state',async()=>({agentId:config.AGENT_ID,online:online(),terminalFlowControl:true,agents:allowedAgents.map(id=>({id,online:online(id),capabilities:registry.list().find(a=>a.id===id)?.capabilities??[]})),projects:(await Promise.all(allowedAgents.map(async agentId=>(await tasks.scripts(agentId))?.projects.map(p=>({id:p.id,name:p.name,agentId,online:online(agentId)}))??[]))).flat(),sessions:await store.sessions()}));
   app.get('/mini-api/account/:agentId',async(req,reply)=>{const id=(req.params as {agentId:string}).agentId;if(!allowedAgents.includes(id)||!authServices.has(id))return reply.code(404).send({code:'CODEX_AUTH_UNAVAILABLE'});return authServices.get(id)!.view();});

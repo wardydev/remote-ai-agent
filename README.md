@@ -121,3 +121,5 @@ Chat Codex native, terminal RDP, approval, preview gambar, dan review Commit/Pus
 Pemulihan terminal/sesi lama, judul dan arsip percakapan, serta safe area fullscreen Telegram: [penyesuaian Mini App](docs/mini-app-recovery.txt), versi terbaru membutuhkan migration 13 dan pembaruan Controller/kedua Agent.
 
 Mini App mendukung pemulihan sesi Telegram otomatis, `/projects` dengan tombol terminal per Agent, serta Hapus permanen riwayat Mini App setelah penghentian sesi terkonfirmasi. Lihat [panduan terminal dan pemulihan](docs/direct-terminal.txt).
+
+Panel Dashboard/Mini App untuk worker PHP notifikasi internal terdaftar: [kontrol notifikasi](docs/notification-services.md). Target ditinjau dan dikonfigurasi eksplisit; default tidak menjalankan service apa pun.

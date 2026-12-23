@@ -1,9 +1,11 @@
+import {notificationTargetsSchema} from './notification-services.js';
 import{DEFAULT_LOOP_FALLBACK_MODEL}from'./loop-fallback.js';
 import {isAbsolute} from 'node:path';
 import { agentIdSchema, agentTokenSchema } from '@remote/protocol';
 import { z } from 'zod';
 
 export const controllerConfigSchema = z.object({
+  NOTIFICATION_SERVICES: z.string().default('[]').superRefine((v,ctx)=>{try{notificationTargetsSchema.parse(JSON.parse(v));}catch{ctx.addIssue({code:'custom',message:'Expected explicit PHP notification targets'});}}),
   MINI_APP_ENABLED: z.enum(['true','false']).default('false'),
   MINI_APP_URL: z.string().url().refine(value=>new URL(value).protocol==='https:').optional(),
   MINI_APP_ORIGINS: z.string().default(''),

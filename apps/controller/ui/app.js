@@ -24,7 +24,7 @@ async function api(path, options = {}) { const response = await fetch('/dashboar
     if (response.status === 401 && path !== 'login') {
         showLogin();
     }
-    throw new Error(errors[data.error] ?? 'Permintaan belum berhasil. Periksa Tasks sebelum mencoba ulang.');
+    throw new Error(errors[data.error ?? data.code] ?? data.code ?? 'Permintaan belum berhasil. Periksa Tasks sebelum mencoba ulang.');
 } return data; }
 const post = (path, body = {}) => api(path, { method: 'POST', body: JSON.stringify(body) });
 function showLogin() { if(state)delete state.codexAccounts; if(state?.codexAuth)delete state.codexAuth.challenge; authenticated = false; $('workspace').hidden = true; $('login-screen').hidden = false; closePanel(); }
@@ -69,6 +69,7 @@ else if (view === 'projects') {
         main.append(el('p', { class: 'hint' }, 'Registry aktif · ' + state.registry.configRevision.slice(0, 12)));
 }
 else if (view === 'scripts') {
+    main.append(button('Notifikasi PHP', async () => { try { const {openNotifications} = await import('/dashboard/notification-panel.js'); await openNotifications({api: (route,body) => api(route,body===undefined?{}:{method:'POST',body:JSON.stringify(body)})}); } catch(error) { toast(error.message); } }));
     const searchInput = el('input', { type: 'search', value: search, placeholder: 'Cari nama, ID, atau alias script…', 'aria-label': 'Cari script', oninput: event => { search = event.target.value; renderScriptsResult(); } });
     const select = el('select', { 'aria-label': 'Filter project', onchange: event => { projectFilter = event.target.value; renderScriptsResult(); } }, el('option', { value: '' }, 'Semua project'), ...(state.registry?.projects ?? []).map(project => el('option', { value: project.id, selected: project.id === projectFilter }, project.name)));
     main.append(el('div', { class: 'toolbar' }, el('div', { class: 'search' }, icon('search'), searchInput), select));

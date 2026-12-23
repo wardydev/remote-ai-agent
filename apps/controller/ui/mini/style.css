@@ -8,3 +8,5 @@ dialog{background:#192225;color:var(--text);border:1px solid #3b4a49;border-radi
 #close-menu{display:none}@media(max-width:600px){#close-menu{display:block;align-self:flex-end;min-height:40px}}
 
 .access-status{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 16px;background:#24352c;flex-shrink:0;font-size:13px}.access-status>span{flex:1;min-width:150px}
+
+.notification-panel{background:#172126;color:#eef3f5;border:1px solid #4b646b;border-radius:14px;width:min(760px,92vw);max-height:80dvh;padding:20px;overflow:auto}.notification-panel::backdrop{background:#0009}.notification-panel button{padding:10px 14px;margin:4px;cursor:pointer}.notification-panel button:disabled{opacity:.45;cursor:default}.notification-service{padding:12px 0;border-bottom:1px solid #526067}.notification-service p{overflow-wrap:anywhere}.notification-actions{display:flex;flex-wrap:wrap}.notification-output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:35dvh;overflow:auto;font-size:12px}

@@ -56,6 +56,14 @@ describe.skipIf(process.env.RUN_MYSQL_TESTS !== '1')('actual MySQL persistence',
       await pool.execute('DELETE FROM raa_agents WHERE id=?',[agentId]);
     } finally { await pool.end(); }
   });
+  it('recovers an owner-scoped notification request receipt after Controller store replacement',async()=>{
+    const key='notification:'+actor+':'+randomUUID();const task=await store.create(actor,agentId,payload,key);
+    const replacement=new MySqlTaskStore(pool);
+    expect((await replacement.requestTask(actor,key))?.id).toBe(task.id);
+    expect(await replacement.requestTask('999',key)).toBeUndefined();
+    expect(await replacement.requestTask(actor,'notification:'+actor+':'+randomUUID())).toBeUndefined();
+    await pool.execute("UPDATE raa_tasks SET status='completed' WHERE id=? AND agent_id=?",[task.id,agentId]);
+  });
   it('persists async workspace receipts, prevents duplicate dispatch and reads results after Controller replacement',async()=>{
     const sent:any[]=[],service=new WorkspaceService(actor,()=>true,(_id,event)=>{sent.push(event);return true;},pool),id=randomUUID(),reviewId=randomUUID();
     await service.begin(agentId,{action:'project.apply',reviewId},id);await expect.poll(()=>sent.length).toBe(1);
